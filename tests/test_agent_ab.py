@@ -287,7 +287,8 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
                 "reason": "blind check",
                 "verifier_used": arm_name == "with_repo",
             }
-            (case_dir / "verdict.json").write_text(json.dumps(verdict), encoding="utf-8")
+            verdict_enc = "utf-8-sig" if arm_name == "without_repo" else "utf-8"
+            (case_dir / "verdict.json").write_text(json.dumps(verdict), encoding=verdict_enc)
 
     suite, _ = grade_blind_ab_dir(manifest_path)
     assert suite.summary["proven_useful"] is True
@@ -322,3 +323,9 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     assert multi.summary["proven_useful"] is True
     assert multi.summary["lift_spread"]["min"] < multi.summary["lift_spread"]["max"]
     assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault"}
+
+    rc_seeds = main(["ab-bench", "--grade-seeds", str(out_preds), str(manifest_path), "--format", "json"])
+    assert rc_seeds == 0
+    multi_res = json.loads(capsys.readouterr().out)
+    assert multi_res["summary"]["seeds"] == 2
+    assert multi_res["summary"]["proven_useful"] is True

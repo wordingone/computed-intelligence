@@ -1158,7 +1158,7 @@ def stage_blind_ab_suite(
 
 
 def _parse_verdict_file(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     if isinstance(data, dict) and "verdict" in data:
         parsed = {
             "verdict": str(data.get("verdict", "")).strip().upper() or "PARSE_ERROR",
@@ -1185,7 +1185,7 @@ def grade_blind_ab_dir(
     min_code_match_rate: float = 0.80,
 ) -> tuple[SuiteReport, dict[str, Any]]:
     """Collect `<arm>/<blind_id>/<verdict_filename>` files using `manifest_path` and grade A/B lift."""
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     out_dir = manifest_path.parent
     preds: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}
     telemetry: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}

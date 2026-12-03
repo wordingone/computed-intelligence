@@ -215,12 +215,28 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
             if not mpath.is_file():
                 print(f"error: manifest file not found: {mpath}", file=sys.stderr)
                 return 2
-            suite, _ = grade_blind_ab_dir(
-                mpath,
-                min_catch_lift=args.min_catch_lift,
-                max_fp_rate=args.max_fp_rate,
-                min_code_match_rate=args.min_code_match_rate,
-            )
+            raw = json.loads(mpath.read_text(encoding="utf-8-sig"))
+            if isinstance(raw, dict) and "arms" in raw:
+                suite, _ = grade_blind_ab_dir(
+                    mpath,
+                    min_catch_lift=args.min_catch_lift,
+                    max_fp_rate=args.max_fp_rate,
+                    min_code_match_rate=args.min_code_match_rate,
+                )
+            elif isinstance(raw, dict) and "without_repo" in raw and "with_repo" in raw:
+                telem = raw.get("telemetry", {}) if isinstance(raw.get("telemetry"), dict) else {}
+                suite = grade_agent_ab(
+                    raw["without_repo"],
+                    raw["with_repo"],
+                    without_telemetry=telem.get("without_repo"),
+                    with_telemetry=telem.get("with_repo"),
+                    min_catch_lift=args.min_catch_lift,
+                    max_fp_rate=args.max_fp_rate,
+                    min_code_match_rate=args.min_code_match_rate,
+                )
+            else:
+                print(f"error: unsupported seed input format: {mpath}", file=sys.stderr)
+                return 2
             seed_suites.append(suite)
         multi = summarize_multi_seed_ab(
             seed_suites,
@@ -240,7 +256,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         print(f"error: A/B predictions file not found: {grade_path}", file=sys.stderr)
         return 2
 
-    data = json.loads(grade_path.read_text(encoding="utf-8"))
+    data = json.loads(grade_path.read_text(encoding="utf-8-sig"))
     telem = data.get("telemetry", {}) if isinstance(data, dict) else {}
     suite = grade_agent_ab(
         data.get("without_repo", {}),
