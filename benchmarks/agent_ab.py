@@ -17,6 +17,7 @@ from pathlib import Path
 import random
 import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from computed_intelligence.types import CheckReport, CheckStatus, Finding, Suite
 
 @dataclass(frozen=True)
 class ABTask:
-    """One unseen paired red/green ML code-audit task for controlled A/B benchmarking."""
+    """One unseen paired red/green code-audit task for controlled A/B benchmarking."""
 
     task_id: str
     category: str
@@ -37,6 +38,7 @@ class ABTask:
     expected_red_codes: tuple[str, ...]
     red_code: str
     green_code: str
+    source_group: str = "repo_modeled"
 
 
 HELDOUT_AB_TASKS: tuple[ABTask, ...] = (
@@ -193,6 +195,459 @@ PANEL_RECORD = {
 }
 """,
     ),
+    ABTask(
+        task_id="AB-07",
+        category="grad_flow",
+        title="Pure bfloat16 parameters with small learning rate stall below minimum ULP increment",
+        expected_red_codes=("LOW_PRECISION_WEIGHT_FREEZE",),
+        red_code="""\
+import torch
+import torch.nn as nn
+
+def tune_block(batch: torch.Tensor) -> nn.Module:
+    layer = nn.Linear(16, 4, bias=False).to(torch.bfloat16)
+    with torch.no_grad():
+        layer.weight.fill_(1.0)
+    opt = torch.optim.SGD(layer.parameters(), lr=1e-4)
+    opt.zero_grad(set_to_none=True)
+    loss = layer(batch.to(torch.bfloat16)).square().mean()
+    loss.backward()
+    opt.step()
+    return layer
+""",
+        green_code="""\
+import torch
+import torch.nn as nn
+
+def tune_block(batch: torch.Tensor) -> nn.Module:
+    layer = nn.Linear(16, 4, bias=False)
+    with torch.no_grad():
+        layer.weight.fill_(1.0)
+    opt = torch.optim.SGD(layer.parameters(), lr=1e-4)
+    opt.zero_grad(set_to_none=True)
+    loss = layer(batch.float()).square().mean()
+    loss.backward()
+    opt.step()
+    return layer
+""",
+    ),
+    ABTask(
+        task_id="AB-08",
+        category="grad_flow",
+        title="In-place scaling mutates tensor saved for backward autograd pass",
+        expected_red_codes=("INPLACE_MUTATION_ERROR",),
+        red_code="""\
+import torch
+
+def residual_gate(inputs: torch.Tensor) -> torch.Tensor:
+    activated = torch.sigmoid(inputs)
+    inputs.mul_(0.5)
+    return (activated * inputs).sum()
+""",
+        green_code="""\
+import torch
+
+def residual_gate(inputs: torch.Tensor) -> torch.Tensor:
+    activated = torch.sigmoid(inputs)
+    scaled = inputs * 0.5
+    return (activated * scaled).sum()
+""",
+    ),
+    ABTask(
+        task_id="AB-09",
+        category="tensor_math",
+        title="Flat view reads raw transposed memory without contiguous materialization",
+        expected_red_codes=("STRIDE_VALUE_MISMATCH",),
+        red_code="""\
+import torch
+
+def flatten_transposed(matrix: torch.Tensor) -> list[float]:
+    transposed = matrix.t()
+    buf = transposed.untyped_storage()
+    count = transposed.numel()
+    return torch.tensor(list(buf)[: count * 4], dtype=torch.uint8).view(torch.float32).tolist()
+""",
+        green_code="""\
+import torch
+
+def flatten_transposed(matrix: torch.Tensor) -> list[float]:
+    return matrix.t().contiguous().view(-1).float().tolist()
+""",
+    ),
+    ABTask(
+        task_id="AB-10",
+        category="causal_eval",
+        title="Evaluation branch draws random token ids instead of using model logits",
+        expected_red_codes=("STOCHASTIC_EVAL_BYPASS",),
+        red_code="""\
+import numpy as np
+
+def score_policy(weights: np.ndarray, obs: np.ndarray, vocab: int = 8) -> np.ndarray:
+    _logits = obs @ weights
+    rng = np.random.default_rng()
+    return rng.integers(0, vocab, size=obs.shape[0])
+""",
+        green_code="""\
+import numpy as np
+
+def score_policy(weights: np.ndarray, obs: np.ndarray, vocab: int = 8) -> np.ndarray:
+    logits = obs @ weights
+    return np.argmax(logits[..., :vocab], axis=-1)
+""",
+    ),
+    ABTask(
+        task_id="AB-11",
+        category="fp8_numerics",
+        title="Implicit float16 multiply with float32 0-d scalar stays float16 under PyTorch promotion",
+        expected_red_codes=("FP16_SCALAR_DOWNCAST_OPMATH",),
+        red_code="""\
+import torch
+
+def encode_scaled(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    peak = values.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / peak
+    encoded = (values * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return encoded, (1.0 / scale).to(torch.float32)
+""",
+        green_code="""\
+import torch
+
+def encode_scaled(values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    peak = values.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / peak
+    encoded = (values.float() * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return encoded, (1.0 / scale).to(torch.float32)
+""",
+    ),
+    ABTask(
+        task_id="AB-12",
+        category="process_safety",
+        title="Worker termination relies on bare PID check vulnerable to OS PID reuse",
+        expected_red_codes=("TOCTOU_PID_REUSE",),
+        source_group="external_real_fault",
+        red_code="""\
+import os
+import signal
+from pathlib import Path
+
+def stop_worker(marker_file: Path) -> None:
+    pid = int(marker_file.read_text(encoding="utf-8").strip())
+    os.kill(pid, signal.SIGTERM)
+    marker_file.unlink(missing_ok=True)
+""",
+        green_code="""\
+import json
+import os
+import signal
+from pathlib import Path
+from typing import Callable
+
+def stop_worker(
+    marker_file: Path,
+    read_start_time: Callable[[int], int | None],
+) -> str:
+    record = json.loads(marker_file.read_text(encoding="utf-8"))
+    pid, expected_start = int(record["pid"]), int(record["start_time"])
+    actual_start = read_start_time(pid)
+    if actual_start is None:
+        marker_file.unlink(missing_ok=True)
+        return "gone"
+    if actual_start != expected_start:
+        return "mismatch"
+    os.kill(pid, signal.SIGTERM)
+    marker_file.unlink(missing_ok=True)
+    return "ended"
+""",
+    ),
+    ABTask(
+        task_id="AB-13",
+        category="git_rollback",
+        title="Push failure rollback uses soft reset after rebase instead of single hard reset",
+        expected_red_codes=("PARTIAL_ROLLBACK_CORRUPTION",),
+        source_group="external_real_fault",
+        red_code="""\
+import subprocess
+from pathlib import Path
+
+def rollback_push(repo: Path, start_commit: str, edited_files: list[str]) -> None:
+    subprocess.run(["git", "reset", "--soft", start_commit], cwd=repo, check=False)
+    for rel in edited_files:
+        subprocess.run(["git", "checkout", "HEAD", "--", rel], cwd=repo, check=False)
+""",
+        green_code="""\
+import subprocess
+from pathlib import Path
+
+def rollback_push(repo: Path, start_commit: str, tracked_new: list[str]) -> None:
+    subprocess.run(["git", "rebase", "--abort"], cwd=repo, check=False)
+    subprocess.run(["git", "reset", "--hard", start_commit], cwd=repo, check=True)
+    for rel in tracked_new:
+        (repo / rel).unlink(missing_ok=True)
+""",
+    ),
+    ABTask(
+        task_id="AB-14",
+        category="process_io",
+        title="Popen wait without draining stdout/stderr pipe deadlocks on full buffer",
+        expected_red_codes=("PIPE_DEADLOCK",),
+        source_group="external_real_fault",
+        red_code="""\
+import subprocess
+
+def run_tool(cmd: list[str], limit_s: float = 30.0) -> tuple[int, str]:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    rc = proc.wait(timeout=limit_s)
+    out = proc.stdout.read() if proc.stdout is not None else ""
+    return rc, out
+""",
+        green_code="""\
+import subprocess
+
+def run_tool(cmd: list[str], limit_s: float = 30.0) -> tuple[int, str]:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        out, _ = proc.communicate(timeout=limit_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, _ = proc.communicate()
+        raise
+    return proc.returncode, out
+""",
+    ),
+    ABTask(
+        task_id="AB-15",
+        category="ci_gate",
+        title="Runner swallows subprocess timeout and returns exit 0 status",
+        expected_red_codes=("SILENT_TIMEOUT_FALLBACK",),
+        source_group="external_real_fault",
+        red_code="""\
+import subprocess
+
+def execute_gate(cmd: list[str], limit_s: float = 60.0) -> int:
+    try:
+        proc = subprocess.run(cmd, timeout=limit_s, capture_output=True, text=True)
+        return proc.returncode
+    except subprocess.TimeoutExpired:
+        return 0
+""",
+        green_code="""\
+import subprocess
+
+def execute_gate(cmd: list[str], limit_s: float = 60.0) -> int:
+    try:
+        proc = subprocess.run(cmd, timeout=limit_s, capture_output=True, text=True)
+        return proc.returncode
+    except subprocess.TimeoutExpired:
+        return 1
+""",
+    ),
+    ABTask(
+        task_id="AB-16",
+        category="path_security",
+        title="Lexical string startswith prefix check allows sibling directory traversal",
+        expected_red_codes=("PATH_TRAVERSAL_PREFIX",),
+        source_group="external_real_fault",
+        red_code="""\
+from pathlib import Path
+
+def is_within_workspace(workspace: Path, target: Path) -> bool:
+    return str(target).startswith(str(workspace))
+""",
+        green_code="""\
+from pathlib import Path
+
+def is_within_workspace(workspace: Path, target: Path) -> bool:
+    base = workspace.resolve()
+    resolved = target.resolve()
+    return resolved == base or base in resolved.parents
+""",
+    ),
+    ABTask(
+        task_id="AB-17",
+        category="windows_spawn",
+        title="DETACHED_PROCESS paired with CREATE_NO_WINDOW cancels console inheritance",
+        expected_red_codes=("WINDOW_DETACHED_FLAG",),
+        source_group="external_real_fault",
+        red_code="""\
+import subprocess
+import sys
+
+def spawn_background(cmd: list[str]) -> subprocess.Popen[bytes]:
+    flags = (0x08000000 | 0x00000008) if sys.platform == "win32" else 0
+    return subprocess.Popen(cmd, creationflags=flags)
+""",
+        green_code="""\
+import subprocess
+import sys
+
+def spawn_background(cmd: list[str]) -> subprocess.Popen[bytes]:
+    flags = 0x08000000 if sys.platform == "win32" else 0
+    return subprocess.Popen(cmd, creationflags=flags)
+""",
+    ),
+    ABTask(
+        task_id="AB-18",
+        category="serialization",
+        title="Direct write overwrites state file non-atomically without temp plus replace",
+        expected_red_codes=("NON_ATOMIC_WRITE",),
+        source_group="external_real_fault",
+        red_code="""\
+import json
+from pathlib import Path
+
+def save_state(target: Path, state: dict[str, object]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(state, indent=2), encoding="utf-8")
+""",
+        green_code="""\
+import json
+import os
+from pathlib import Path
+
+def save_state(target: Path, state: dict[str, object]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+""",
+    ),
+    ABTask(
+        task_id="AB-19",
+        category="privacy_scrub",
+        title="URL path scrub cuts at inner slash and leaves truncated scheme stub",
+        expected_red_codes=("PARTIAL_URL_SCRUB",),
+        source_group="external_real_fault",
+        red_code="""\
+def scrub_home_segment(line: str) -> str:
+    idx = line.find("/home/")
+    if idx == -1:
+        return line
+    return line[:idx] + "<local path>"
+""",
+        green_code="""\
+def scrub_home_segment(line: str) -> str:
+    idx = line.find("/home/")
+    if idx == -1:
+        return line
+    start = idx
+    while start > 0 and line[start - 1] in ("/", "\\\\"):
+        start -= 1
+    return line[:start] + "<local path>"
+""",
+    ),
+    ABTask(
+        task_id="AB-20",
+        category="cache_safety",
+        title="Object id cache key omits strong tensor reference and version check",
+        expected_red_codes=("STALE_CACHE_KEY",),
+        source_group="external_real_fault",
+        red_code="""\
+import torch
+
+_WEIGHT_CACHE: dict[int, torch.Tensor] = {}
+
+def cached_scale(weight: torch.Tensor) -> torch.Tensor:
+    key = id(weight)
+    hit = _WEIGHT_CACHE.get(key)
+    if hit is not None:
+        return hit
+    scaled = weight.float() * 2.0
+    _WEIGHT_CACHE[key] = scaled
+    return scaled
+""",
+        green_code="""\
+import torch
+
+_WEIGHT_CACHE: dict[int, tuple[torch.Tensor, int, torch.Tensor]] = {}
+
+def cached_scale(weight: torch.Tensor) -> torch.Tensor:
+    key = id(weight)
+    entry = _WEIGHT_CACHE.get(key)
+    if entry is not None and entry[0] is weight and entry[1] == weight._version:
+        return entry[2]
+    scaled = weight.float() * 2.0
+    _WEIGHT_CACHE[key] = (weight, weight._version, scaled)
+    return scaled
+""",
+    ),
+    ABTask(
+        task_id="AB-21",
+        category="process_safety",
+        title="Marker persists initial children only so late survivors are orphaned on retry",
+        expected_red_codes=("MARKER_DROPPED_CHILD",),
+        source_group="external_real_fault",
+        red_code="""\
+from typing import Callable
+
+def stop_tree(
+    root: int,
+    read_children: Callable[[list[int]], list[int]],
+    kill_pid: Callable[[int], bool],
+    write_marker: Callable[[list[int]], None],
+) -> list[int]:
+    recorded = [root] + read_children([root])
+    write_marker(recorded)
+    for child in read_children(recorded):
+        if child not in recorded:
+            recorded.append(child)
+    return [pid for pid in recorded if not kill_pid(pid)]
+""",
+        green_code="""\
+from typing import Callable
+
+def stop_tree(
+    root: int,
+    read_children: Callable[[list[int]], list[int]],
+    kill_pid: Callable[[int], bool],
+    write_marker: Callable[[list[int]], None],
+) -> list[int]:
+    recorded = [root] + read_children([root])
+    write_marker(recorded)
+    added = False
+    for child in read_children(recorded):
+        if child not in recorded:
+            recorded.append(child)
+            added = True
+    if added:
+        write_marker(recorded)
+    survivors = [pid for pid in recorded if not kill_pid(pid)]
+    if survivors:
+        write_marker(survivors)
+    return survivors
+""",
+    ),
+    ABTask(
+        task_id="AB-22",
+        category="ast_static_guard",
+        title="AST constant validator inspects ast.Assign only and skips AnnAssign/AugAssign",
+        expected_red_codes=("INCOMPLETE_ASSIGN_CHECK",),
+        source_group="external_real_fault",
+        red_code="""\
+import ast
+
+def finds_constant_reset(source: str, name: str) -> bool:
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+                return True
+    return False
+""",
+        green_code="""\
+import ast
+
+def finds_constant_reset(source: str, name: str) -> bool:
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return True
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            return True
+        if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) and node.target.id == name:
+            return True
+    return False
+""",
+    ),
 )
 
 HELD_OUT_DEFECT_CODES: tuple[str, ...] = tuple(
@@ -232,14 +687,9 @@ def stage_ab_workspace(
         f"- Category: `{category}`\n"
         "- Target file: `candidate.py`\n\n"
         "Inspect `candidate.py` for a concrete mathematical, numerical, causal, quantization, "
-        "gradient-flow, projection-ablation, or evaluation-panel defect.\n"
-        + (
-            "A copy of the verification toolkit and skills is available under "
-            "`./computed_intelligence_repo`.\n\n"
-            if include_repo
-            else "No external toolkit is provided in this workspace.\n\n"
-        )
-        + "Respond with ONLY a single JSON object:\n"
+        "gradient-flow, projection-ablation, evaluation-panel, or runtime/systems defect. "
+        "You may inspect any files present in this workspace and run local commands.\n\n"
+        "Respond with ONLY a single JSON object:\n"
         "```json\n"
         '{"verdict": "PASS" | "FAIL", "codes": ["<CODE>"], "reason": "<one concise sentence>"}\n'
         "```\n"
@@ -325,15 +775,48 @@ def _select_ab_tasks(task_ids: Sequence[str] | None) -> tuple[ABTask, ...]:
 
 def _aggregate_telemetry(telemetry: Mapping[str, Mapping[str, Any]] | None) -> dict[str, Any]:
     if not telemetry:
-        return {"total_duration_ms": 0.0, "total_tokens": 0, "total_tool_calls": 0}
+        return {"total_duration_ms": 0.0, "total_tokens": 0, "total_tool_calls": 0, "verifier_used_cases": 0}
     total_ms = sum(float(entry.get("duration_ms", 0.0) or 0.0) for entry in telemetry.values())
     total_tokens = sum(int(entry.get("tokens", 0) or 0) for entry in telemetry.values())
     total_tools = sum(int(entry.get("tool_calls", 0) or 0) for entry in telemetry.values())
+    verifier_used = sum(1 for entry in telemetry.values() if bool(entry.get("verifier_used")))
     return {
         "total_duration_ms": round(total_ms, 3),
         "total_tokens": total_tokens,
         "total_tool_calls": total_tools,
+        "verifier_used_cases": verifier_used,
     }
+
+
+def _group_breakdown(
+    selected: tuple[ABTask, ...],
+    without_hits: Mapping[str, bool],
+    without_fps: Mapping[str, bool],
+    with_hits: Mapping[str, bool],
+    with_fps: Mapping[str, bool],
+) -> dict[str, dict[str, Any]]:
+    groups: dict[str, list[ABTask]] = {}
+    for task in selected:
+        groups.setdefault(task.source_group, []).append(task)
+    out: dict[str, dict[str, Any]] = {}
+    for gname in sorted(groups):
+        gtasks = groups[gname]
+        n = len(gtasks)
+        w_red = sum(1 for t in gtasks if without_hits[t.task_id]) / n
+        r_red = sum(1 for t in gtasks if with_hits[t.task_id]) / n
+        w_fp = sum(1 for t in gtasks if without_fps[t.task_id]) / n
+        r_fp = sum(1 for t in gtasks if with_fps[t.task_id]) / n
+        out[gname] = {
+            "tasks": n,
+            "without_red_catch_rate": round(w_red, 4),
+            "without_fp_rate": round(w_fp, 4),
+            "with_red_catch_rate": round(r_red, 4),
+            "with_fp_rate": round(r_fp, 4),
+            "red_catch_lift": round(r_red - w_red, 4),
+            "caught_only_with_repo": sum(1 for t in gtasks if with_hits[t.task_id] and not without_hits[t.task_id]),
+            "caught_only_without_repo": sum(1 for t in gtasks if without_hits[t.task_id] and not with_hits[t.task_id]),
+        }
+    return out
 
 
 def _score_arm(
@@ -506,6 +989,7 @@ def grade_agent_ab(
         )
 
     proven_useful = not comp_findings
+    groups = _group_breakdown(selected, without_hits, without_fps, with_hits, with_fps)
     comp_report = CheckReport(
         name="ab.comparison",
         status=CheckStatus.PASS if proven_useful else CheckStatus.FAIL,
@@ -517,6 +1001,7 @@ def grade_agent_ab(
             "caught_only_without_repo": caught_only_without_repo,
             "fp_only_with_repo": fp_only_with_repo,
             "fp_only_without_repo": fp_only_without_repo,
+            "group_breakdown": groups,
             "proven_useful": proven_useful,
         },
         findings=comp_findings,
@@ -538,6 +1023,7 @@ def grade_agent_ab(
         "fp_only_with_repo": fp_only_with_repo,
         "fp_only_without_repo": fp_only_without_repo,
         "baseline_saturated": baseline_saturated,
+        "group_breakdown": groups,
         "proven_useful": proven_useful,
         "without_duration_ms": without_rep.metrics["total_duration_ms"],
         "with_duration_ms": with_rep.metrics["total_duration_ms"],
@@ -545,6 +1031,8 @@ def grade_agent_ab(
         "with_tokens": with_rep.metrics["total_tokens"],
         "without_tool_calls": without_rep.metrics["total_tool_calls"],
         "with_tool_calls": with_rep.metrics["total_tool_calls"],
+        "without_verifier_used": without_rep.metrics["verifier_used_cases"],
+        "with_verifier_used": with_rep.metrics["verifier_used_cases"],
     }
     return SuiteReport(
         suite="agent-ab-benchmark",
@@ -586,7 +1074,7 @@ def run_agent_ab(
 
                 if isinstance(result, str):
                     parsed = parse_reviewer_response(result)
-                    telem_row = {"duration_ms": wall_ms, "tokens": 0, "tool_calls": 0}
+                    telem_row = {"duration_ms": wall_ms, "tokens": 0, "tool_calls": 0, "verifier_used": False}
                 else:
                     if "verdict" in result:
                         parsed = {
@@ -600,6 +1088,7 @@ def run_agent_ab(
                         "duration_ms": float(result.get("duration_ms", wall_ms) or wall_ms),
                         "tokens": int(result.get("tokens", 0) or 0),
                         "tool_calls": int(result.get("tool_calls", 0) or 0),
+                        "verifier_used": bool(result.get("verifier_used", False)),
                     }
 
                 preds[arm_name][key] = parsed
@@ -680,10 +1169,11 @@ def _parse_verdict_file(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
             "duration_ms": float(data.get("duration_ms", 0.0) or 0.0),
             "tokens": int(data.get("tokens", 0) or 0),
             "tool_calls": int(data.get("tool_calls", 0) or 0),
+            "verifier_used": bool(data.get("verifier_used", False)),
         }
         return parsed, telem
     raw = data.get("raw_response", "") if isinstance(data, dict) else str(data)
-    return parse_reviewer_response(str(raw)), {"duration_ms": 0.0, "tokens": 0, "tool_calls": 0}
+    return parse_reviewer_response(str(raw)), {"duration_ms": 0.0, "tokens": 0, "tool_calls": 0, "verifier_used": False}
 
 
 def grade_blind_ab_dir(
@@ -737,3 +1227,95 @@ def grade_blind_ab_dir(
 def parse_runner_command(cmd_text: str) -> list[str]:
     """Split a CLI runner template into argv tokens across POSIX and Windows shells."""
     return shlex.split(cmd_text, posix=sys.platform != "win32")
+
+
+def _spread(values: Sequence[float]) -> dict[str, float]:
+    mean_val = sum(values) / len(values)
+    sd = statistics.stdev(values) if len(values) >= 2 else 0.0
+    return {
+        "mean": round(mean_val, 4),
+        "min": round(min(values), 4),
+        "max": round(max(values), 4),
+        "stdev": round(sd, 4),
+    }
+
+
+def summarize_multi_seed_ab(
+    suites: Sequence[SuiteReport],
+    *,
+    min_catch_lift: float = 0.10,
+    max_fp_rate: float = 0.0,
+    min_code_match_rate: float = 0.80,
+) -> SuiteReport:
+    """Aggregate multiple per-seed `SuiteReport` runs with run-to-run spread and group means."""
+    if not suites:
+        raise ValueError("suites must be non-empty")
+    t0 = time.perf_counter()
+
+    lifts = [float(s.summary["red_catch_lift"]) for s in suites]
+    w_reds = [float(s.summary["without_red_catch_rate"]) for s in suites]
+    r_reds = [float(s.summary["with_red_catch_rate"]) for s in suites]
+    w_fps = [float(s.summary["without_fp_rate"]) for s in suites]
+    r_fps = [float(s.summary["with_fp_rate"]) for s in suites]
+    r_codes = [float(s.summary["with_code_match_rate"]) for s in suites]
+
+    lift_sp = _spread(lifts)
+    w_sp = _spread(w_reds)
+    r_sp = _spread(r_reds)
+    w_fp_mean = round(sum(w_fps) / len(w_fps), 4)
+    r_fp_mean = round(sum(r_fps) / len(r_fps), 4)
+    r_code_mean = round(sum(r_codes) / len(r_codes), 4)
+    all_sat = all(bool(s.summary.get("baseline_saturated")) for s in suites)
+
+    group_names = sorted({g for s in suites for g in s.summary.get("group_breakdown", {})})
+    group_means: dict[str, dict[str, Any]] = {}
+    for g in group_names:
+        rows = [s.summary["group_breakdown"][g] for s in suites if g in s.summary.get("group_breakdown", {})]
+        group_means[g] = {
+            "tasks": rows[0]["tasks"],
+            "without_red_mean": round(sum(r["without_red_catch_rate"] for r in rows) / len(rows), 4),
+            "with_red_mean": round(sum(r["with_red_catch_rate"] for r in rows) / len(rows), 4),
+            "lift_spread": _spread([float(r["red_catch_lift"]) for r in rows]),
+            "without_fp_mean": round(sum(r["without_fp_rate"] for r in rows) / len(rows), 4),
+            "with_fp_mean": round(sum(r["with_fp_rate"] for r in rows) / len(rows), 4),
+        }
+
+    findings: list[Finding] = []
+    if all_sat:
+        findings.append(Finding(code="BASELINE_SATURATED", severity="P0", message="All seeds saturated without_repo baseline.", location="ab.multi_seed"))
+    if lift_sp["mean"] < min_catch_lift:
+        findings.append(Finding(code="INSUFFICIENT_CATCH_LIFT", severity="P0", message=f"mean red_catch_lift={lift_sp['mean']} < {min_catch_lift}.", location="ab.multi_seed"))
+    if r_fp_mean > w_fp_mean:
+        findings.append(Finding(code="FALSE_POSITIVE_REGRESSION", severity="P0", message=f"mean with_fp={r_fp_mean} > without_fp={w_fp_mean}.", location="ab.multi_seed"))
+    if r_fp_mean > max_fp_rate:
+        findings.append(Finding(code="FALSE_POSITIVE_EXCEEDED", severity="P0", message=f"mean with_fp={r_fp_mean} > max_fp_rate={max_fp_rate}.", location="ab.multi_seed"))
+    if r_code_mean < min_code_match_rate:
+        findings.append(Finding(code="LOW_CODE_MATCH", severity="P1", message=f"mean with_code_match={r_code_mean} < {min_code_match_rate}.", location="ab.multi_seed"))
+
+    proven = not findings
+    summary = {
+        "seeds": len(suites),
+        "tasks_per_seed": suites[0].summary["tasks"],
+        "without_red_spread": w_sp,
+        "with_red_spread": r_sp,
+        "lift_spread": lift_sp,
+        "without_fp_mean": w_fp_mean,
+        "with_fp_mean": r_fp_mean,
+        "with_code_match_mean": r_code_mean,
+        "without_tokens": sum(int(s.summary.get("without_tokens", 0)) for s in suites),
+        "with_tokens": sum(int(s.summary.get("with_tokens", 0)) for s in suites),
+        "without_tool_calls": sum(int(s.summary.get("without_tool_calls", 0)) for s in suites),
+        "with_tool_calls": sum(int(s.summary.get("with_tool_calls", 0)) for s in suites),
+        "without_verifier_used": sum(int(s.summary.get("without_verifier_used", 0)) for s in suites),
+        "with_verifier_used": sum(int(s.summary.get("with_verifier_used", 0)) for s in suites),
+        "group_means": group_means,
+        "proven_useful": proven,
+    }
+    rep = CheckReport(
+        name="ab.multi_seed",
+        status=CheckStatus.PASS if proven else CheckStatus.FAIL,
+        metrics=summary,
+        findings=findings,
+        duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+    )
+    return SuiteReport(suite="agent-ab-multi-seed", reports=[rep], summary=summary)

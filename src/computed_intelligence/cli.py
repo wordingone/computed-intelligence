@@ -144,6 +144,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         parse_runner_command,
         run_agent_ab,
         stage_blind_ab_suite,
+        summarize_multi_seed_ab,
     )
 
     if args.list_tasks:
@@ -151,6 +152,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
             {
                 "task_id": t.task_id,
                 "category": t.category,
+                "source_group": t.source_group,
                 "title": t.title,
                 "expected_red_codes": list(t.expected_red_codes),
             }
@@ -161,7 +163,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         else:
             for r in rows:
                 codes = ", ".join(r["expected_red_codes"])
-                print(f"{r['task_id']} | {r['category']:19s} | {r['title']} [{codes}]")
+                print(f"{r['task_id']} | {r['source_group']:19s} | {r['category']:19s} | {r['title']} [{codes}]")
         return 0
 
     if args.stage_out:
@@ -206,8 +208,31 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         _emit(suite, fmt)
         return 0 if suite.summary.get("proven_useful") else 1
 
+    if args.grade_seeds:
+        seed_suites = []
+        for raw_m in args.grade_seeds:
+            mpath = Path(raw_m)
+            if not mpath.is_file():
+                print(f"error: manifest file not found: {mpath}", file=sys.stderr)
+                return 2
+            suite, _ = grade_blind_ab_dir(
+                mpath,
+                min_catch_lift=args.min_catch_lift,
+                max_fp_rate=args.max_fp_rate,
+                min_code_match_rate=args.min_code_match_rate,
+            )
+            seed_suites.append(suite)
+        multi = summarize_multi_seed_ab(
+            seed_suites,
+            min_catch_lift=args.min_catch_lift,
+            max_fp_rate=args.max_fp_rate,
+            min_code_match_rate=args.min_code_match_rate,
+        )
+        _emit(multi, fmt)
+        return 0 if multi.summary.get("proven_useful") else 1
+
     if not args.grade:
-        print("error: specify --list-tasks, --stage-out, --grade-blind, --run-cmd, or --grade", file=sys.stderr)
+        print("error: specify --list-tasks, --stage-out, --grade-blind, --grade-seeds, --run-cmd, or --grade", file=sys.stderr)
         return 2
 
     grade_path = Path(args.grade)
@@ -290,6 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ab.add_argument("--stage-out", help="Stage anonymized shuffled blind workspaces and manifest.json to a directory.")
     p_ab.add_argument("--seed", type=int, default=0, help="Shuffle seed for --stage-out.")
     p_ab.add_argument("--grade-blind", help="Path to manifest.json from --stage-out to grade verdict.json replies.")
+    p_ab.add_argument("--grade-seeds", nargs="+", help="Paths to multiple per-seed manifest.json files for spread scoring.")
     p_ab.add_argument("--run-cmd", help="Command template to invoke across staged workspaces (e.g. 'agent --dir {workspace}').")
     p_ab.add_argument("--out-predictions", help="Optional path to save graded predictions JSON.")
     p_ab.add_argument("--grade", help="Path to JSON containing without_repo and with_repo predictions.")

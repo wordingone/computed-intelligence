@@ -51,15 +51,15 @@ Graduation gate (`ci-verify grade-review`): **100% red catch rate**, **0% green 
 
 ## Controlled Agent A/B Benchmark (`without_repo` vs. `with_repo`)
 
-To measure whether an agent actually benefits from this repository's verifiers and skills rather than relying on priors alone, `benchmarks/agent_ab.py` (`ci-verify ab-bench`) evaluates an agent across 6 unseen held-out paired tasks (`AB-01`..`AB-06`) in two isolated workspace arms:
+To measure whether an agent actually benefits from this repository's verifiers and skills rather than relying on priors alone, `benchmarks/agent_ab.py` (`ci-verify ab-bench`) evaluates an agent across 22 unseen held-out paired tasks (`AB-01`..`AB-11` `repo_modeled` and `AB-12`..`AB-22` `external_real_fault`; `4.55%` per task) in two isolated workspace arms with an identical, neutral `TASK.md`:
 
-- **`without_repo`:** Stages only `candidate.py` and `TASK.md`.
+- **`without_repo`:** Stages only `candidate.py` and the neutral `TASK.md`.
 - **`with_repo`:** Additionally stages a leak-free bundle (`src/`, `skills/`, `pyproject.toml`, `README.md`, `LICENSE`) while excluding `benchmarks/`, `tests/`, and `.git/`.
 
-Use `proven_useful` (`grade_agent_ab`) to enforce a strict usefulness bar: non-saturated baseline, positive `red_catch_lift` (>= `0.10`), zero false-positive regression (`with_fp <= without_fp` and `<= max_fp_rate`), and `code_match_rate >= 0.80`:
+Use `proven_useful` (`grade_agent_ab` / `summarize_multi_seed_ab`) to enforce a strict usefulness bar: non-saturated baseline, positive `red_catch_lift` (>= `0.10`), zero false-positive regression (`with_fp <= without_fp` and `<= max_fp_rate`), and `code_match_rate >= 0.80`:
 
 ```bash
-# List the 6 held-out A/B audit tasks
+# List the 22 held-out A/B audit tasks (with source_group)
 ci-verify ab-bench --list-tasks
 
 # Stage shuffled, polarity-blind without_repo/with_repo workspaces + manifest.json
@@ -68,7 +68,10 @@ ci-verify ab-bench --stage-out /tmp/blind_ab --seed 0
 # Grade agent verdict.json replies written under the staged workspaces
 ci-verify ab-bench --grade-blind /tmp/blind_ab/manifest.json --out-predictions ab_predictions.json --format markdown
 
-# Or invoke a CLI agent template across both arms and grade saved predictions
+# Aggregate multi-seed blind prediction JSON files across seeds
+ci-verify ab-bench --grade-seeds ab_seed0.json ab_seed1.json ab_seed2.json --format markdown
+
+# Or grade saved predictions directly
 ci-verify ab-bench --grade ab_predictions.json --format json
 ```
 

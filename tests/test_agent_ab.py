@@ -19,6 +19,7 @@ from benchmarks.agent_ab import (
     run_agent_ab,
     stage_ab_workspace,
     stage_blind_ab_suite,
+    summarize_multi_seed_ab,
 )
 from benchmarks.reviewer_harness import BLIND_REVIEW_SNIPPETS
 from computed_intelligence.cli import main
@@ -43,7 +44,11 @@ _FORBIDDEN_LEAK_TOKENS = (
 
 
 def test_heldout_ab_tasks_are_valid_leak_free_and_disjoint_from_catalog_snippets() -> None:
-    assert len(HELDOUT_AB_TASKS) == 6
+    assert len(HELDOUT_AB_TASKS) >= 22
+    groups = {t.source_group for t in HELDOUT_AB_TASKS}
+    assert groups == {"repo_modeled", "external_real_fault"}
+    assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "repo_modeled") >= 10
+    assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "external_real_fault") >= 10
     catalog_snippets = {src.strip() for src in BLIND_REVIEW_SNIPPETS.values()}
 
     for task in HELDOUT_AB_TASKS:
@@ -75,6 +80,7 @@ def test_stage_ab_workspace_isolates_ground_truth_in_with_repo_arm(tmp_path: Pat
         category=HELDOUT_AB_TASKS[0].category,
         repo_root=repo_root,
     )
+    assert (bare_ws / "TASK.md").read_text(encoding="utf-8") == (repo_ws / "TASK.md").read_text(encoding="utf-8")
     assert (repo_ws / "candidate.py").is_file()
     assert (repo_ws / "TASK.md").is_file()
     bundle = repo_ws / "computed_intelligence_repo"
@@ -149,22 +155,23 @@ def test_run_agent_ab_measures_positive_lift_and_telemetry() -> None:
         }
 
     suite, payload = run_agent_ab(fake_agent, repo_root=repo_root)
-    assert suite.reports[0].passed is False  # without_repo caught only 2/6
-    assert suite.reports[1].passed is True   # with_repo caught 6/6 with 0% FP
+    assert suite.reports[0].passed is False  # without_repo caught only 2/22
+    assert suite.reports[1].passed is True   # with_repo caught 22/22 with 0% FP
     assert suite.reports[-1].passed is True  # ab.comparison proved useful
     s = suite.summary
     assert s["proven_useful"] is True
     assert s["baseline_saturated"] is False
-    assert s["caught_only_with_repo"] == 4
+    assert s["caught_only_with_repo"] == len(HELDOUT_AB_TASKS) - 2
     assert s["caught_only_without_repo"] == 0
     assert s["fp_only_with_repo"] == 0
-    assert s["red_catch_lift"] == round(4 / 6, 4)
-    assert s["without_tokens"] == 1200
-    assert s["with_tokens"] == 3000
+    assert s["red_catch_lift"] == round((len(HELDOUT_AB_TASKS) - 2) / len(HELDOUT_AB_TASKS), 4)
+    assert set(s["group_breakdown"]) == {"repo_modeled", "external_real_fault"}
+    assert s["without_tokens"] == len(HELDOUT_AB_TASKS) * 200
+    assert s["with_tokens"] == len(HELDOUT_AB_TASKS) * 500
     assert s["without_tool_calls"] == 0
-    assert s["with_tool_calls"] == 24
-    assert len(payload["without_repo"]) == 12
-    assert len(payload["with_repo"]) == 12
+    assert s["with_tool_calls"] == len(HELDOUT_AB_TASKS) * 4
+    assert len(payload["without_repo"]) == len(HELDOUT_AB_TASKS) * 2
+    assert len(payload["with_repo"]) == len(HELDOUT_AB_TASKS) * 2
 
 
 def test_grade_agent_ab_failure_regimes() -> None:
@@ -216,13 +223,14 @@ def test_cli_ab_bench_list_and_grade(tmp_path: Path, capsys: pytest.CaptureFixtu
     rc_list = main(["ab-bench", "--list-tasks", "--format", "json"])
     assert rc_list == 0
     rows = json.loads(capsys.readouterr().out)
-    assert len(rows) == 6
-    assert [r["task_id"] for r in rows] == ["AB-01", "AB-02", "AB-03", "AB-04", "AB-05", "AB-06"]
+    assert len(rows) == len(HELDOUT_AB_TASKS)
+    assert rows[0]["task_id"] == "AB-01"
+    assert rows[-1]["task_id"] == f"AB-{len(HELDOUT_AB_TASKS):02d}"
 
-    all_six = {t.task_id for t in HELDOUT_AB_TASKS}
+    all_tasks = {t.task_id for t in HELDOUT_AB_TASKS}
     pass_file = tmp_path / "ab_pass.json"
     pass_file.write_text(
-        json.dumps({"without_repo": _build_preds({"AB-01", "AB-02"}), "with_repo": _build_preds(all_six)}),
+        json.dumps({"without_repo": _build_preds({"AB-01", "AB-02"}), "with_repo": _build_preds(all_tasks)}),
         encoding="utf-8",
     )
     assert main(["ab-bench", "--grade", str(pass_file), "--format", "json"]) == 0
@@ -253,11 +261,11 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     assert not (stage_dir / "with_repo" / "manifest.json").exists()
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert len(manifest["arms"]["without_repo"]) == 12
-    assert len(manifest["arms"]["with_repo"]) == 12
+    expected_n = len(HELDOUT_AB_TASKS) * 2
+    assert len(manifest["arms"]["without_repo"]) == expected_n
+    assert len(manifest["arms"]["with_repo"]) == expected_n
     task_map = {t.task_id: t for t in HELDOUT_AB_TASKS}
 
-    # Simulated blinded predictions: without_repo catches AB-01..02 only; with_repo catches 6/6, 0 FP.
     bare_caught = {"AB-01", "AB-02"}
     for arm_name, arm_entries in manifest["arms"].items():
         for blind_id, meta in arm_entries.items():
@@ -277,12 +285,13 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
                 "verdict": "FAIL" if should_fail else "PASS",
                 "codes": [task.expected_red_codes[0]] if should_fail else [],
                 "reason": "blind check",
+                "verifier_used": arm_name == "with_repo",
             }
             (case_dir / "verdict.json").write_text(json.dumps(verdict), encoding="utf-8")
 
-    # Verify stage_blind_ab_suite + grade_blind_ab_dir and CLI --grade-blind agree cleanly.
     suite, _ = grade_blind_ab_dir(manifest_path)
     assert suite.summary["proven_useful"] is True
+    assert suite.summary["with_verifier_used"] == expected_n
     out_preds = tmp_path / "collected.json"
     rc = main(
         [
@@ -298,8 +307,18 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     assert rc == 0
     res = json.loads(capsys.readouterr().out)
     assert res["summary"]["proven_useful"] is True
-    assert res["summary"]["red_catch_lift"] == round(4 / 6, 4)
-    assert len(json.loads(out_preds.read_text(encoding="utf-8"))["with_repo"]) == 12
-    # Ensure stage_blind_ab_suite callable directly works with repo_root override.
+    assert res["summary"]["red_catch_lift"] == round((len(HELDOUT_AB_TASKS) - 2) / len(HELDOUT_AB_TASKS), 4)
+    assert len(json.loads(out_preds.read_text(encoding="utf-8"))["with_repo"]) == expected_n
     direct_manifest = stage_blind_ab_suite(tmp_path / "direct", seed=3, repo_root=repo_root)
     assert direct_manifest.is_file()
+
+    all_ids = {t.task_id for t in HELDOUT_AB_TASKS}
+    seed_suites = [
+        grade_agent_ab(_build_preds({"AB-01", "AB-02"}), _build_preds(all_ids)),
+        grade_agent_ab(_build_preds({"AB-01", "AB-02", "AB-04"}), _build_preds(all_ids)),
+    ]
+    multi = summarize_multi_seed_ab(seed_suites)
+    assert multi.summary["seeds"] == 2
+    assert multi.summary["proven_useful"] is True
+    assert multi.summary["lift_spread"]["min"] < multi.summary["lift_spread"]["max"]
+    assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault"}
