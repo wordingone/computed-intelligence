@@ -44,11 +44,12 @@ _FORBIDDEN_LEAK_TOKENS = (
 
 
 def test_heldout_ab_tasks_are_valid_leak_free_and_disjoint_from_catalog_snippets() -> None:
-    assert len(HELDOUT_AB_TASKS) >= 22
+    assert len(HELDOUT_AB_TASKS) >= 24
     groups = {t.source_group for t in HELDOUT_AB_TASKS}
-    assert groups == {"repo_modeled", "external_real_fault"}
+    assert groups == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
     assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "repo_modeled") >= 10
     assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "external_real_fault") >= 10
+    assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "ambiguous_specification") == 2
     catalog_snippets = {src.strip() for src in BLIND_REVIEW_SNIPPETS.values()}
 
     for task in HELDOUT_AB_TASKS:
@@ -87,6 +88,7 @@ def test_stage_ab_workspace_isolates_ground_truth_in_with_repo_arm(tmp_path: Pat
     assert (bundle / "src" / "computed_intelligence").is_dir()
     assert (bundle / "skills").is_dir()
     assert (bundle / "pyproject.toml").is_file()
+    assert (bundle / "AGENTS.md").is_file()
     assert not (bundle / "benchmarks").exists()
     assert not (bundle / "tests").exists()
     assert not (bundle / ".git").exists()
@@ -165,7 +167,7 @@ def test_run_agent_ab_measures_positive_lift_and_telemetry() -> None:
     assert s["caught_only_without_repo"] == 0
     assert s["fp_only_with_repo"] == 0
     assert s["red_catch_lift"] == round((len(HELDOUT_AB_TASKS) - 2) / len(HELDOUT_AB_TASKS), 4)
-    assert set(s["group_breakdown"]) == {"repo_modeled", "external_real_fault"}
+    assert set(s["group_breakdown"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
     assert s["without_tokens"] == len(HELDOUT_AB_TASKS) * 200
     assert s["with_tokens"] == len(HELDOUT_AB_TASKS) * 500
     assert s["without_tool_calls"] == 0
@@ -293,6 +295,12 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     suite, _ = grade_blind_ab_dir(manifest_path)
     assert suite.summary["proven_useful"] is True
     assert suite.summary["with_verifier_used"] == expected_n
+    split = suite.summary["verifier_usage_split"]
+    assert split["verifier_used_cases"] == expected_n
+    assert split["total_cases"] == expected_n
+    assert split["verifier_used_rate"] == 1.0
+    assert split["used"]["red_catch_lift"] == round((len(HELDOUT_AB_TASKS) - 2) / len(HELDOUT_AB_TASKS), 4)
+    assert split["not_used"]["red_cases"] == 0
     out_preds = tmp_path / "collected.json"
     rc = main(
         [
@@ -314,18 +322,34 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     assert direct_manifest.is_file()
 
     all_ids = {t.task_id for t in HELDOUT_AB_TASKS}
+    telem_seed1 = {
+        f"{t.task_id}:{pol}": {"verifier_used": (t.task_id != "AB-01")}
+        for t in HELDOUT_AB_TASKS
+        for pol in ("red", "green")
+    }
+    telem_seed2 = {
+        f"{t.task_id}:{pol}": {"verifier_used": True}
+        for t in HELDOUT_AB_TASKS
+        for pol in ("red", "green")
+    }
     seed_suites = [
-        grade_agent_ab(_build_preds({"AB-01", "AB-02"}), _build_preds(all_ids)),
-        grade_agent_ab(_build_preds({"AB-01", "AB-02", "AB-04"}), _build_preds(all_ids)),
+        grade_agent_ab(_build_preds({"AB-01", "AB-02"}), _build_preds(all_ids), with_telemetry=telem_seed1),
+        grade_agent_ab(_build_preds({"AB-01", "AB-02", "AB-04"}), _build_preds(all_ids), with_telemetry=telem_seed2),
     ]
     multi = summarize_multi_seed_ab(seed_suites)
     assert multi.summary["seeds"] == 2
     assert multi.summary["proven_useful"] is True
     assert multi.summary["lift_spread"]["min"] < multi.summary["lift_spread"]["max"]
-    assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault"}
+    assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
+    msplit = multi.summary["verifier_usage_split"]
+    assert msplit["total_cases"] == expected_n * 2
+    assert msplit["verifier_used_cases"] == expected_n * 2 - 2
+    assert msplit["not_used"]["red_cases"] == 1
+    assert msplit["not_used"]["green_cases"] == 1
 
     rc_seeds = main(["ab-bench", "--grade-seeds", str(out_preds), str(manifest_path), "--format", "json"])
     assert rc_seeds == 0
     multi_res = json.loads(capsys.readouterr().out)
     assert multi_res["summary"]["seeds"] == 2
     assert multi_res["summary"]["proven_useful"] is True
+    assert multi_res["summary"]["verifier_usage_split"]["verifier_used_cases"] == expected_n * 2

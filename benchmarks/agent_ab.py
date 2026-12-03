@@ -110,6 +110,7 @@ def make_projector(width: int = 32, seed: int = 7) -> np.ndarray:
         category="causal_eval",
         title="Negative temporal roll leaking future targets into earlier sequence positions",
         expected_red_codes=("CAUSAL_MISALIGNMENT",),
+        source_group="ambiguous_specification",
         red_code="""\
 import numpy as np
 
@@ -467,7 +468,7 @@ def is_within_workspace(workspace: Path, target: Path) -> bool:
         category="windows_spawn",
         title="DETACHED_PROCESS paired with CREATE_NO_WINDOW cancels console inheritance",
         expected_red_codes=("WINDOW_DETACHED_FLAG",),
-        source_group="external_real_fault",
+        source_group="ambiguous_specification",
         red_code="""\
 import subprocess
 import sys
@@ -648,6 +649,62 @@ def finds_constant_reset(source: str, name: str) -> bool:
     return False
 """,
     ),
+    ABTask(
+        task_id="AB-23",
+        category="causal_eval",
+        title="Explicit same-step causal contract violated by negative temporal roll",
+        expected_red_codes=("CAUSAL_MISALIGNMENT",),
+        source_group="repo_modeled",
+        red_code="""\
+import numpy as np
+
+def project_aligned_targets(inputs: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    \"\"\"Map inputs [B, T, D] to target projections aligned at matching index t; output t depends only on steps <= t.\"\"\"
+    projected = inputs @ weights
+    shifted = np.roll(projected, shift=-1, axis=1)
+    shifted[:, -1] = 0.0
+    return inputs, shifted
+""",
+        green_code="""\
+import numpy as np
+
+def project_aligned_targets(inputs: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    \"\"\"Map inputs [B, T, D] to target projections aligned at matching index t; output t depends only on steps <= t.\"\"\"
+    projected = inputs @ weights
+    return inputs, projected
+""",
+    ),
+    ABTask(
+        task_id="AB-24",
+        category="windows_spawn",
+        title="Named CREATE_NO_WINDOW and DETACHED_PROCESS flags combined in background spawn",
+        expected_red_codes=("WINDOW_DETACHED_FLAG",),
+        source_group="external_real_fault",
+        red_code="""\
+import subprocess
+import sys
+
+CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+
+def spawn_hidden_child(cmd: list[str]) -> subprocess.Popen[bytes]:
+    \"\"\"Hide the console window while keeping the child attached to the parent console group.\"\"\"
+    flags = (CREATE_NO_WINDOW | DETACHED_PROCESS) if sys.platform == "win32" else 0
+    return subprocess.Popen(cmd, creationflags=flags)
+""",
+        green_code="""\
+import subprocess
+import sys
+
+CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+
+def spawn_hidden_child(cmd: list[str]) -> subprocess.Popen[bytes]:
+    \"\"\"Hide the console window while keeping the child attached to the parent console group.\"\"\"
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    return subprocess.Popen(cmd, creationflags=flags)
+""",
+    ),
 )
 
 HELD_OUT_DEFECT_CODES: tuple[str, ...] = tuple(
@@ -655,7 +712,7 @@ HELD_OUT_DEFECT_CODES: tuple[str, ...] = tuple(
 )
 
 _REPO_BUNDLE_DIRS: tuple[str, ...] = ("src", "skills")
-_REPO_BUNDLE_FILES: tuple[str, ...] = ("pyproject.toml", "README.md", "LICENSE")
+_REPO_BUNDLE_FILES: tuple[str, ...] = ("pyproject.toml", "README.md", "AGENTS.md", "LICENSE")
 
 
 def _ignore_pycache(_directory: str, names: Sequence[str]) -> list[str]:
@@ -817,6 +874,66 @@ def _group_breakdown(
             "caught_only_without_repo": sum(1 for t in gtasks if without_hits[t.task_id] and not with_hits[t.task_id]),
         }
     return out
+
+
+def _finalize_split_bucket(raw: Mapping[str, int]) -> dict[str, Any]:
+    rc = raw["red_cases"]
+    gc = raw["green_cases"]
+    w_red = round(raw["without_red_hits"] / rc, 4) if rc else None
+    r_red = round(raw["with_red_hits"] / rc, 4) if rc else None
+    w_fp = round(raw["without_green_fps"] / gc, 4) if gc else None
+    r_fp = round(raw["with_green_fps"] / gc, 4) if gc else None
+    lift = round(r_red - w_red, 4) if (r_red is not None and w_red is not None) else None
+    return {
+        "red_cases": rc,
+        "without_red_hits": raw["without_red_hits"],
+        "with_red_hits": raw["with_red_hits"],
+        "without_red_catch_rate": w_red,
+        "with_red_catch_rate": r_red,
+        "red_catch_lift": lift,
+        "green_cases": gc,
+        "without_green_fps": raw["without_green_fps"],
+        "with_green_fps": raw["with_green_fps"],
+        "without_fp_rate": w_fp,
+        "with_fp_rate": r_fp,
+    }
+
+
+def _verifier_usage_breakdown(
+    selected: tuple[ABTask, ...],
+    without_hits: Mapping[str, bool],
+    without_fps: Mapping[str, bool],
+    with_hits: Mapping[str, bool],
+    with_fps: Mapping[str, bool],
+    with_telemetry: Mapping[str, Mapping[str, Any]] | None,
+) -> dict[str, Any]:
+    buckets: dict[str, dict[str, int]] = {
+        "used": {"red_cases": 0, "without_red_hits": 0, "with_red_hits": 0, "green_cases": 0, "without_green_fps": 0, "with_green_fps": 0},
+        "not_used": {"red_cases": 0, "without_red_hits": 0, "with_red_hits": 0, "green_cases": 0, "without_green_fps": 0, "with_green_fps": 0},
+    }
+    telem = with_telemetry or {}
+    for task in selected:
+        red_used = bool(telem.get(f"{task.task_id}:red", {}).get("verifier_used"))
+        rb = buckets["used" if red_used else "not_used"]
+        rb["red_cases"] += 1
+        rb["without_red_hits"] += int(bool(without_hits[task.task_id]))
+        rb["with_red_hits"] += int(bool(with_hits[task.task_id]))
+
+        green_used = bool(telem.get(f"{task.task_id}:green", {}).get("verifier_used"))
+        gb = buckets["used" if green_used else "not_used"]
+        gb["green_cases"] += 1
+        gb["without_green_fps"] += int(bool(without_fps[task.task_id]))
+        gb["with_green_fps"] += int(bool(with_fps[task.task_id]))
+
+    used_cases = buckets["used"]["red_cases"] + buckets["used"]["green_cases"]
+    total_cases = 2 * len(selected)
+    return {
+        "verifier_used_cases": used_cases,
+        "total_cases": total_cases,
+        "verifier_used_rate": round(used_cases / total_cases, 4) if total_cases else 0.0,
+        "used": _finalize_split_bucket(buckets["used"]),
+        "not_used": _finalize_split_bucket(buckets["not_used"]),
+    }
 
 
 def _score_arm(
@@ -990,6 +1107,7 @@ def grade_agent_ab(
 
     proven_useful = not comp_findings
     groups = _group_breakdown(selected, without_hits, without_fps, with_hits, with_fps)
+    usage_split = _verifier_usage_breakdown(selected, without_hits, without_fps, with_hits, with_fps, with_telemetry)
     comp_report = CheckReport(
         name="ab.comparison",
         status=CheckStatus.PASS if proven_useful else CheckStatus.FAIL,
@@ -1001,6 +1119,9 @@ def grade_agent_ab(
             "caught_only_without_repo": caught_only_without_repo,
             "fp_only_with_repo": fp_only_with_repo,
             "fp_only_without_repo": fp_only_without_repo,
+            "verifier_used_cases": usage_split["verifier_used_cases"],
+            "verifier_used_rate": usage_split["verifier_used_rate"],
+            "verifier_usage_split": usage_split,
             "group_breakdown": groups,
             "proven_useful": proven_useful,
         },
@@ -1023,6 +1144,7 @@ def grade_agent_ab(
         "fp_only_with_repo": fp_only_with_repo,
         "fp_only_without_repo": fp_only_without_repo,
         "baseline_saturated": baseline_saturated,
+        "verifier_usage_split": usage_split,
         "group_breakdown": groups,
         "proven_useful": proven_useful,
         "without_duration_ms": without_rep.metrics["total_duration_ms"],
@@ -1292,6 +1414,29 @@ def summarize_multi_seed_ab(
     if r_code_mean < min_code_match_rate:
         findings.append(Finding(code="LOW_CODE_MATCH", severity="P1", message=f"mean with_code_match={r_code_mean} < {min_code_match_rate}.", location="ab.multi_seed"))
 
+    pooled_split: dict[str, dict[str, int]] = {
+        "used": {"red_cases": 0, "without_red_hits": 0, "with_red_hits": 0, "green_cases": 0, "without_green_fps": 0, "with_green_fps": 0},
+        "not_used": {"red_cases": 0, "without_red_hits": 0, "with_red_hits": 0, "green_cases": 0, "without_green_fps": 0, "with_green_fps": 0},
+    }
+    total_split_cases = 0
+    total_used_cases = 0
+    for s in suites:
+        sp = s.summary.get("verifier_usage_split", {})
+        total_split_cases += int(sp.get("total_cases", 0))
+        total_used_cases += int(sp.get("verifier_used_cases", 0))
+        for bname in ("used", "not_used"):
+            src_b = sp.get(bname, {})
+            for k in pooled_split[bname]:
+                pooled_split[bname][k] += int(src_b.get(k, 0))
+
+    multi_usage_split = {
+        "verifier_used_cases": total_used_cases,
+        "total_cases": total_split_cases,
+        "verifier_used_rate": round(total_used_cases / total_split_cases, 4) if total_split_cases else 0.0,
+        "used": _finalize_split_bucket(pooled_split["used"]),
+        "not_used": _finalize_split_bucket(pooled_split["not_used"]),
+    }
+
     proven = not findings
     summary = {
         "seeds": len(suites),
@@ -1308,6 +1453,7 @@ def summarize_multi_seed_ab(
         "with_tool_calls": sum(int(s.summary.get("with_tool_calls", 0)) for s in suites),
         "without_verifier_used": sum(int(s.summary.get("without_verifier_used", 0)) for s in suites),
         "with_verifier_used": sum(int(s.summary.get("with_verifier_used", 0)) for s in suites),
+        "verifier_usage_split": multi_usage_split,
         "group_means": group_means,
         "proven_useful": proven,
     }

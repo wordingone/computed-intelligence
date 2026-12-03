@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
+from computed_intelligence.file_audit import audit_python_file
 from computed_intelligence.hygiene import HygieneConfig, scan_repository
 from computed_intelligence.types import CheckReport, SuiteReport
 
@@ -18,6 +19,16 @@ def _emit(report: CheckReport | SuiteReport, fmt: str) -> None:
         print(report.to_json())
     else:
         print(report.to_markdown())
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    target = Path(args.file)
+    if not target.is_file():
+        print(f"error: file not found: {target}", file=sys.stderr)
+        return 2
+    report = audit_python_file(target, allow_exec=not args.static_only)
+    _emit(report, args.format)
+    return 0 if report.passed else 1
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
@@ -277,6 +288,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Deterministic CPU-first ML/AI verification tools and planted-fault benchmarks.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_audit = sub.add_parser("audit", help="Run deterministic ML and static AST verifiers on a Python file.")
+    p_audit.add_argument("file", help="Path to the target Python file (e.g. model.py).")
+    p_audit.add_argument("--static-only", action="store_true", help="Skip importing/executing the file; run AST checks only.")
+    p_audit.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_audit.set_defaults(func=_cmd_audit)
 
     p_bench = sub.add_parser("bench", help="Run paired red/green planted-fault benchmark suite.")
     p_bench.add_argument("--cases", nargs="*", help="Optional subset of case IDs (e.g. GF-01 TM-01).")

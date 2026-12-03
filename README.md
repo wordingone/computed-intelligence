@@ -1,8 +1,21 @@
 # computed-intelligence
 
-Deterministic, CPU-first ML/AI verification tools, paired red/green planted-fault benchmarks, and vendor-neutral audit skills.
+**What the verifiers are:** Deterministic, CPU-first Python ML/systems verifiers (`grad_flow`, `tensor_math`, `causal_eval`, `fp8_numerics`, `projection_ablation`, `judge_audit`, `quant_parity`, `toy_task`, `hygiene`, and AST safety checks).
 
-Built to catch silent ML implementation bugs in seconds on CPU before long GPU runs—and to give local resident ML reviewers a deterministic toolset and graduation benchmark.
+**When to run one:** Run `ci-verify audit` **before** approving or rejecting any Python ML, training, evaluation, quantization, or runtime file (training, quantization, evaluation, or runtime code). Visual reading misses silent bypassed modules, FP8/FP16 scalar downcast opmath, rank collapse, transposed stride mismatches, and causal leakage.
+
+**Single CLI command:**
+
+```bash
+# Installed CLI:
+ci-verify audit <path/to/file.py> --format json
+
+# Zero-install from a checkout (POSIX / PowerShell):
+PYTHONPATH=<repo_root>/src python -m computed_intelligence audit <path/to/file.py> --format json
+# $env:PYTHONPATH="<repo_root>/src"; python -m computed_intelligence audit <path/to/file.py> --format json
+```
+
+Returns `status` (`PASS`/`FAIL`), `findings[].code`, `message`, and `evidence` (exit `0` PASS, `1` FAIL, `2` error). Paired red/green planted-fault benchmarks and vendor-neutral audit skills are also included.
 
 ## Why This Exists
 
