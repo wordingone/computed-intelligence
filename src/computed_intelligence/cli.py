@@ -1,0 +1,150 @@
+"""Command-line interface (`ci-verify`) for computed-intelligence."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Sequence
+
+from computed_intelligence.hygiene import HygieneConfig, scan_repository
+from computed_intelligence.types import CheckReport, SuiteReport
+
+
+def _emit(report: CheckReport | SuiteReport, fmt: str) -> None:
+    if fmt == "json":
+        print(report.to_json())
+    else:
+        print(report.to_markdown())
+
+
+def _cmd_bench(args: argparse.Namespace) -> int:
+    from benchmarks.catalog import run_benchmark
+
+    suite = run_benchmark(args.cases or None)
+    _emit(suite, args.format)
+    return 0 if suite.passed else 1
+
+
+def _cmd_list_cases(args: argparse.Namespace) -> int:
+    from benchmarks.catalog import BENCHMARK_CASES
+
+    rows = [
+        {
+            "case_id": c.case_id,
+            "category": c.category,
+            "title": c.title,
+            "expected_red_codes": list(c.expected_red_codes),
+        }
+        for c in BENCHMARK_CASES
+    ]
+    if args.format == "json":
+        print(json.dumps(rows, indent=2))
+    else:
+        for r in rows:
+            codes = ", ".join(r["expected_red_codes"])
+            print(f"{r['case_id']} | {r['category']:12s} | {r['title']} [{codes}]")
+    return 0
+
+
+def _cmd_hygiene(args: argparse.Namespace) -> int:
+    extra_terms: list[str] = []
+    if args.blocked_terms_file:
+        p = Path(args.blocked_terms_file)
+        if not p.is_file():
+            print(f"error: blocked terms file not found: {p}", file=sys.stderr)
+            return 2
+        extra_terms.extend(line.strip() for line in p.read_text(encoding="utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+    cfg = HygieneConfig(
+        root=Path(args.root),
+        extra_blocked_terms=tuple(extra_terms),
+        allow_paths=tuple(args.allow or ()),
+    )
+    report = scan_repository(cfg)
+    _emit(report, args.format)
+    return 0 if report.passed else 1
+
+
+def _cmd_toy_task(args: argparse.Namespace) -> int:
+    from computed_intelligence.verifiers.toy_task import (
+        run_associative_recall_toy,
+        run_causal_shift_toy,
+        run_sparse_moe_toy,
+    )
+
+    runners = {
+        "causal_shift": lambda: run_causal_shift_toy(seed=args.seed),
+        "associative_recall": lambda: run_associative_recall_toy(seed=args.seed),
+        "sparse_moe": lambda: run_sparse_moe_toy(seed=args.seed),
+    }
+    selected = list(runners.keys()) if args.task == "all" else [args.task]
+    reports = [runners[name]() for name in selected]
+    suite = SuiteReport(
+        suite="toy-task-probes",
+        reports=reports,
+        summary={
+            "tasks": len(reports),
+            "passed": sum(1 for r in reports if r.passed),
+            "seed": args.seed,
+        },
+    )
+    _emit(suite, args.format)
+    return 0 if suite.passed else 1
+
+
+def _cmd_grade_review(args: argparse.Namespace) -> int:
+    from benchmarks.catalog import grade_reviewer_predictions
+
+    pred_path = Path(args.predictions)
+    if not pred_path.is_file():
+        print(f"error: predictions file not found: {pred_path}", file=sys.stderr)
+        return 2
+    data = json.loads(pred_path.read_text(encoding="utf-8"))
+    report = grade_reviewer_predictions(data, min_code_match_rate=args.min_code_match_rate)
+    _emit(report, args.format)
+    return 0 if report.passed else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ci-verify",
+        description="Deterministic CPU-first ML/AI verification tools and planted-fault benchmarks.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_bench = sub.add_parser("bench", help="Run paired red/green planted-fault benchmark suite.")
+    p_bench.add_argument("--cases", nargs="*", help="Optional subset of case IDs (e.g. GF-01 TM-01).")
+    p_bench.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_bench.set_defaults(func=_cmd_bench)
+
+    p_list = sub.add_parser("list-cases", help="List all planted-fault benchmark cases.")
+    p_list.add_argument("--format", choices=("text", "json"), default="text")
+    p_list.set_defaults(func=_cmd_list_cases)
+
+    p_hyg = sub.add_parser("hygiene", help="Scan a repository for local paths, session URLs, and blocked terms.")
+    p_hyg.add_argument("root", nargs="?", default=".", help="Repository root to scan.")
+    p_hyg.add_argument("--blocked-terms-file", help="Optional untracked file listing blocked terms (one per line).")
+    p_hyg.add_argument("--allow", action="append", help="Relative POSIX path to exclude from scanning.")
+    p_hyg.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_hyg.set_defaults(func=_cmd_hygiene)
+
+    p_toy = sub.add_parser("toy-task", help="Run reference CPU ground-truth toy-task learning probes.")
+    p_toy.add_argument("--task", choices=("all", "causal_shift", "associative_recall", "sparse_moe"), default="all")
+    p_toy.add_argument("--seed", type=int, default=0)
+    p_toy.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_toy.set_defaults(func=_cmd_toy_task)
+
+    p_grade = sub.add_parser("grade-review", help="Grade a reviewer's JSON verdicts against the planted-fault benchmark.")
+    p_grade.add_argument("predictions", help="Path to reviewer predictions JSON file.")
+    p_grade.add_argument("--min-code-match-rate", type=float, default=0.90)
+    p_grade.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_grade.set_defaults(func=_cmd_grade_review)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))

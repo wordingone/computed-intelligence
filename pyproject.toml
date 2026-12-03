@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "computed-intelligence"
+version = "0.1.0"
+description = "Deterministic CPU-first ML/AI verification tools, planted-fault benchmarks, and vendor-neutral audit skills."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+torch = ["torch>=2.1"]
+dev = [
+    "pytest>=8.0",
+    "torch>=2.1",
+]
+
+[project.scripts]
+ci-verify = "computed_intelligence.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src", "."]
+include = ["computed_intelligence*", "benchmarks*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
