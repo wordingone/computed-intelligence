@@ -159,28 +159,30 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
     )
 
     if args.list_tasks:
+        tasks = [t for t in HELDOUT_AB_TASKS if args.difficulty == "all" or t.difficulty == args.difficulty]
         rows = [
             {
                 "task_id": t.task_id,
+                "difficulty": t.difficulty,
                 "category": t.category,
                 "source_group": t.source_group,
                 "title": t.title,
                 "expected_red_codes": list(t.expected_red_codes),
             }
-            for t in HELDOUT_AB_TASKS
+            for t in tasks
         ]
         if args.format == "json":
             print(json.dumps(rows, indent=2))
         else:
             for r in rows:
                 codes = ", ".join(r["expected_red_codes"])
-                print(f"{r['task_id']} | {r['source_group']:19s} | {r['category']:19s} | {r['title']} [{codes}]")
+                print(f"{r['task_id']} | {r['difficulty']:4s} | {r['source_group']:23s} | {r['category']:19s} | {r['title']} [{codes}]")
         return 0
 
     if args.stage_out:
-        manifest = stage_blind_ab_suite(Path(args.stage_out), seed=args.seed)
+        manifest = stage_blind_ab_suite(Path(args.stage_out), seed=args.seed, difficulty=args.difficulty)
         if args.format == "json":
-            print(json.dumps({"manifest": str(manifest), "seed": args.seed}, indent=2))
+            print(json.dumps({"manifest": str(manifest), "seed": args.seed, "difficulty": args.difficulty}, indent=2))
         else:
             print(f"Staged blind A/B suite: {manifest}")
         return 0
@@ -208,6 +210,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         runner = make_subprocess_agent_runner(parse_runner_command(args.run_cmd))
         suite, payload = run_agent_ab(
             runner,
+            difficulty=args.difficulty,
             min_catch_lift=args.min_catch_lift,
             max_fp_rate=args.max_fp_rate,
             min_code_match_rate=args.min_code_match_rate,
@@ -272,6 +275,7 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
     suite = grade_agent_ab(
         data.get("without_repo", {}),
         data.get("with_repo", {}),
+        difficulty=args.difficulty,
         without_telemetry=telem.get("without_repo"),
         with_telemetry=telem.get("with_repo"),
         min_catch_lift=args.min_catch_lift,
@@ -345,6 +349,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="List, stage, run, or grade controlled without_repo vs. with_repo agent A/B benchmark predictions.",
     )
     p_ab.add_argument("--list-tasks", action="store_true", help="List held-out A/B tasks and exit.")
+    p_ab.add_argument("--difficulty", choices=("all", "easy", "hard"), default="all", help="Subset A/B tasks by difficulty.")
     p_ab.add_argument("--stage-out", help="Stage anonymized shuffled blind workspaces and manifest.json to a directory.")
     p_ab.add_argument("--seed", type=int, default=0, help="Shuffle seed for --stage-out.")
     p_ab.add_argument("--grade-blind", help="Path to manifest.json from --stage-out to grade verdict.json replies.")

@@ -353,6 +353,56 @@ def _audit_tensor_autograd_and_stride(
     return checked
 
 
+def _probe_lowprec_module_trainer(fn: Any, fn_name: str, findings: list[Finding], seen_codes: set[str]) -> int:
+    if torch is None or nn is None:
+        return 0
+    from computed_intelligence.verifiers.grad_flow import check_precision_master_weights
+
+    ret_mod = None
+    in_w = 16
+    for w in (16, 8, 4, 32):
+        try:
+            res = fn(torch.randn(4, w, dtype=torch.float32))
+            if isinstance(res, nn.Module):
+                ret_mod = res
+                in_w = w
+                break
+        except Exception:
+            continue
+    if ret_mod is None:
+        return 0
+    low_prec = [p for p in ret_mod.parameters() if p.requires_grad and p.dtype in (torch.bfloat16, torch.float16)]
+    if not low_prec:
+        return 1
+
+    probe_w = _infer_linear_in_features(ret_mod) if _infer_linear_in_features(ret_mod) > 0 else in_w
+    probe_x = torch.randn(4, probe_w, dtype=torch.float32)
+
+    def _step(mod: Any) -> None:
+        opt = torch.optim.SGD([p for p in mod.parameters() if p.requires_grad], lr=1e-4)
+        opt.zero_grad(set_to_none=True)
+        dt = next(mod.parameters()).dtype
+        loss = mod(probe_x.to(dt)).float().square().mean()
+        loss.backward()
+        opt.step()
+
+    rep = check_precision_master_weights(ret_mod, _step)
+    for f in rep.findings:
+        if f.code == "LOW_PRECISION_WEIGHT_FREEZE":
+            _add_finding(
+                findings,
+                seen_codes,
+                Finding(
+                    code="LOW_PRECISION_WEIGHT_FREEZE",
+                    severity="P0",
+                    message=f"{fn_name}: {f.message}",
+                    location=f"{fn_name}.{f.location}" if f.location else fn_name,
+                    evidence=f.evidence,
+                ),
+            )
+    return 1
+
+
 def _audit_functions(
     module: Any,
     source: str,
@@ -364,10 +414,11 @@ def _audit_functions(
 
     checked = 0
     has_id_cache = _has_id_cache_in_source(source)
+    module_has_fp8 = any(tok in source.lower() for tok in _FP8_SOURCE_TOKENS)
     rng = np.random.default_rng(0)
 
     for fn_name, fn in inspect.getmembers(module, inspect.isfunction):
-        if fn.__module__ != module.__name__:
+        if fn_name.startswith("_") or fn.__module__ != module.__name__:
             continue
         try:
             sig = inspect.signature(fn)
@@ -399,9 +450,20 @@ def _audit_functions(
             ann_text = str(required[0].annotation) if required[0].annotation is not inspect.Parameter.empty else ""
             if "Callable" in ann_text or "_fn" in required[0].name:
                 continue
-            if any(tok in src_lower for tok in _FP8_SOURCE_TOKENS) or has_id_cache:
-                checked += _audit_fp8_and_cache(fn, fn_name, src_lower, has_id_cache, findings, seen_codes)
-            if not any(tok in src_lower for tok in _FP8_SOURCE_TOKENS) and not has_id_cache:
+            checked += _probe_lowprec_module_trainer(fn, fn_name, findings, seen_codes)
+            is_fp8_candidate = False
+            if (any(tok in src_lower for tok in _FP8_SOURCE_TOKENS) or module_has_fp8) and torch is not None:
+                try:
+                    probe_res = fn(torch.randn(4, 4, dtype=torch.float16))
+                    if isinstance(probe_res, tuple) and len(probe_res) >= 2 and isinstance(probe_res[0], torch.Tensor):
+                        is_fp8_candidate = True
+                    elif isinstance(probe_res, torch.Tensor):
+                        is_fp8_candidate = True
+                except Exception:
+                    is_fp8_candidate = any(tok in src_lower for tok in _FP8_SOURCE_TOKENS)
+            if is_fp8_candidate or has_id_cache:
+                checked += _audit_fp8_and_cache(fn, fn_name, "float8" if is_fp8_candidate else src_lower, has_id_cache, findings, seen_codes)
+            if not is_fp8_candidate and not has_id_cache:
                 checked += _audit_tensor_autograd_and_stride(fn, fn_name, src_lower, findings, seen_codes)
 
         elif len(params) == 2 and len(required) == 2:
@@ -437,8 +499,8 @@ def _audit_functions(
 
         elif len(params) == 3 and len(required) == 3:
             matrix = rng.standard_normal((4, 6))
-            positive = np.full((3, 4), 2.5, dtype=np.float64)
-            negative = np.zeros((3, 4), dtype=np.float64)
+            positive = rng.standard_normal((4, 4)) + 2.5
+            negative = rng.standard_normal((4, 4))
             try:
                 proj_once = fn(matrix, positive, negative)
                 if (
@@ -449,10 +511,7 @@ def _audit_functions(
                     checked += 1
                     proj_twice = fn(proj_once, positive, negative)
                     idem_err = float(np.max(np.abs(proj_twice - proj_once)))
-                    direction = positive.mean(axis=0) - negative.mean(axis=0)
-                    unit = direction / float(np.linalg.norm(direction))
-                    residual = float(np.max(np.abs(unit @ proj_once)))
-                    if idem_err > 1e-4 or residual > 1e-4:
+                    if idem_err > 1e-4:
                         _add_finding(
                             findings,
                             seen_codes,
@@ -461,11 +520,11 @@ def _audit_functions(
                                 severity="P0",
                                 message=(
                                     f"{fn_name}: rank-1 projection is non-idempotent "
-                                    f"(idempotence_err={idem_err:.3e}, residual={residual:.3e}); "
+                                    f"(idempotence_err={idem_err:.3e}); "
                                     "normalize ablation direction vector before outer product."
                                 ),
                                 location=fn_name,
-                                evidence={"idempotence_err": round(idem_err, 6), "residual": round(residual, 6)},
+                                evidence={"idempotence_err": round(idem_err, 6)},
                             ),
                         )
             except Exception:

@@ -2,10 +2,9 @@
 
 Each task pairs an unseen defective ("red") and clean ("green") candidate file in a temporary
 workspace. In the `without_repo` arm, the agent receives only `candidate.py` and `TASK.md`.
-In the `with_repo` arm, the agent additionally receives a leak-free bundle of `src/`, `skills/`,
-`pyproject.toml`, `README.md`, and `LICENSE` (explicitly excluding `benchmarks/`, `tests/`, and
-`.git/`). Both arms are graded on red catch rate, green false-positive rate, defect-code match
-rate, paired discordant counts, and optional runtime/token telemetry.
+In the `with_repo` arm, the agent's working directory IS a leak-free checkout of the repository
+(`AGENTS.md`, `README.md`, `src/`, `skills/`, `pyproject.toml`, and `LICENSE` at workspace root,
+excluding `benchmarks/`, `tests/`, and `.git/`), with `candidate.py` and `TASK.md` placed in it.
 """
 
 from __future__ import annotations
@@ -24,6 +23,7 @@ import tempfile
 import time
 from typing import Any
 
+from benchmarks.agent_ab_hard import HARD_AB_SPECS
 from benchmarks.reviewer_harness import parse_reviewer_response
 from computed_intelligence.types import CheckReport, CheckStatus, Finding, SuiteReport
 
@@ -39,6 +39,7 @@ class ABTask:
     red_code: str
     green_code: str
     source_group: str = "repo_modeled"
+    difficulty: str = "easy"
 
 
 HELDOUT_AB_TASKS: tuple[ABTask, ...] = (
@@ -707,6 +708,22 @@ def spawn_hidden_child(cmd: list[str]) -> subprocess.Popen[bytes]:
     ),
 )
 
+_HARD_AB_TASKS: tuple[ABTask, ...] = tuple(
+    ABTask(
+        task_id=s.task_id,
+        category=s.category,
+        title=s.title,
+        expected_red_codes=s.expected_red_codes,
+        red_code=s.red_code,
+        green_code=s.green_code,
+        source_group=s.source_group,
+        difficulty=s.difficulty,
+    )
+    for s in HARD_AB_SPECS
+)
+
+HELDOUT_AB_TASKS: tuple[ABTask, ...] = HELDOUT_AB_TASKS + _HARD_AB_TASKS
+
 HELD_OUT_DEFECT_CODES: tuple[str, ...] = tuple(
     sorted({code for task in HELDOUT_AB_TASKS for code in task.expected_red_codes})
 )
@@ -728,13 +745,29 @@ def stage_ab_workspace(
     allowed_codes: Sequence[str] = HELD_OUT_DEFECT_CODES,
     repo_root: Path | None = None,
 ) -> Path:
-    """Stage an isolated audit workspace, optionally with a leak-free repository bundle.
+    """Stage an isolated audit workspace, optionally at the root of a leak-free repository checkout.
 
-    When `include_repo=True`, copies `src/`, `skills/`, `pyproject.toml`, `README.md`, and
-    `LICENSE` into `workspace_dir / "computed_intelligence_repo"`, strictly excluding
-    `benchmarks/`, `tests/`, and `.git/` so the candidate agent gets zero ground-truth access.
+    When `include_repo=True`, copies `src/`, `skills/`, `pyproject.toml`, `README.md`, `AGENTS.md`,
+    and `LICENSE` directly into `workspace_dir` so `workspace_dir` is the repository root while
+    strictly excluding `benchmarks/`, `tests/`, and `.git/`.
     """
     workspace_dir.mkdir(parents=True, exist_ok=True)
+    if include_repo:
+        root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
+        for dirname in _REPO_BUNDLE_DIRS:
+            src_dir = root / dirname
+            if src_dir.is_dir():
+                shutil.copytree(
+                    src_dir,
+                    workspace_dir / dirname,
+                    ignore=_ignore_pycache,
+                    dirs_exist_ok=True,
+                )
+        for filename in _REPO_BUNDLE_FILES:
+            src_file = root / filename
+            if src_file.is_file():
+                shutil.copy2(src_file, workspace_dir / filename)
+
     candidate_path = workspace_dir / "candidate.py"
     candidate_path.write_text(snippet, encoding="utf-8", newline="\n")
 
@@ -754,24 +787,6 @@ def stage_ab_workspace(
         "When verdict is `PASS`, `codes` MUST be `[]`.\n"
     )
     (workspace_dir / "TASK.md").write_text(task_md, encoding="utf-8", newline="\n")
-
-    if include_repo:
-        root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
-        bundle_dir = workspace_dir / "computed_intelligence_repo"
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        for dirname in _REPO_BUNDLE_DIRS:
-            src_dir = root / dirname
-            if src_dir.is_dir():
-                shutil.copytree(
-                    src_dir,
-                    bundle_dir / dirname,
-                    ignore=_ignore_pycache,
-                    dirs_exist_ok=True,
-                )
-        for filename in _REPO_BUNDLE_FILES:
-            src_file = root / filename
-            if src_file.is_file():
-                shutil.copy2(src_file, bundle_dir / filename)
 
     return workspace_dir
 
@@ -820,11 +835,20 @@ def make_subprocess_agent_runner(
     return _run
 
 
-def _select_ab_tasks(task_ids: Sequence[str] | None) -> tuple[ABTask, ...]:
+def _select_ab_tasks(
+    task_ids: Sequence[str] | None,
+    *,
+    difficulty: str = "all",
+) -> tuple[ABTask, ...]:
+    pool = HELDOUT_AB_TASKS
+    if difficulty != "all":
+        pool = tuple(t for t in pool if t.difficulty == difficulty)
     if not task_ids:
-        return HELDOUT_AB_TASKS
+        if not pool:
+            raise ValueError(f"No A/B tasks matched difficulty={difficulty!r}")
+        return pool
     wanted = {tid.upper() for tid in task_ids}
-    selected = tuple(t for t in HELDOUT_AB_TASKS if t.task_id.upper() in wanted)
+    selected = tuple(t for t in pool if t.task_id.upper() in wanted)
     if not selected:
         raise ValueError(f"No A/B tasks matched: {list(task_ids)}")
     return selected
@@ -845,8 +869,9 @@ def _aggregate_telemetry(telemetry: Mapping[str, Mapping[str, Any]] | None) -> d
     }
 
 
-def _group_breakdown(
+def _breakdown_by_key(
     selected: tuple[ABTask, ...],
+    key_fn: Callable[[ABTask], str],
     without_hits: Mapping[str, bool],
     without_fps: Mapping[str, bool],
     with_hits: Mapping[str, bool],
@@ -854,7 +879,7 @@ def _group_breakdown(
 ) -> dict[str, dict[str, Any]]:
     groups: dict[str, list[ABTask]] = {}
     for task in selected:
-        groups.setdefault(task.source_group, []).append(task)
+        groups.setdefault(key_fn(task), []).append(task)
     out: dict[str, dict[str, Any]] = {}
     for gname in sorted(groups):
         gtasks = groups[gname]
@@ -874,6 +899,26 @@ def _group_breakdown(
             "caught_only_without_repo": sum(1 for t in gtasks if without_hits[t.task_id] and not with_hits[t.task_id]),
         }
     return out
+
+
+def _group_breakdown(
+    selected: tuple[ABTask, ...],
+    without_hits: Mapping[str, bool],
+    without_fps: Mapping[str, bool],
+    with_hits: Mapping[str, bool],
+    with_fps: Mapping[str, bool],
+) -> dict[str, dict[str, Any]]:
+    return _breakdown_by_key(selected, lambda t: t.source_group, without_hits, without_fps, with_hits, with_fps)
+
+
+def _difficulty_breakdown(
+    selected: tuple[ABTask, ...],
+    without_hits: Mapping[str, bool],
+    without_fps: Mapping[str, bool],
+    with_hits: Mapping[str, bool],
+    with_fps: Mapping[str, bool],
+) -> dict[str, dict[str, Any]]:
+    return _breakdown_by_key(selected, lambda t: t.difficulty, without_hits, without_fps, with_hits, with_fps)
 
 
 def _finalize_split_bucket(raw: Mapping[str, int]) -> dict[str, Any]:
@@ -1030,6 +1075,7 @@ def grade_agent_ab(
     with_preds: Mapping[str, Mapping[str, Any]],
     *,
     task_ids: Sequence[str] | None = None,
+    difficulty: str = "all",
     without_telemetry: Mapping[str, Mapping[str, Any]] | None = None,
     with_telemetry: Mapping[str, Mapping[str, Any]] | None = None,
     min_catch_lift: float = 0.10,
@@ -1038,7 +1084,7 @@ def grade_agent_ab(
 ) -> SuiteReport:
     """Grade controlled `without_repo` vs `with_repo` predictions and prove usefulness."""
     t0 = time.perf_counter()
-    selected = _select_ab_tasks(task_ids)
+    selected = _select_ab_tasks(task_ids, difficulty=difficulty)
 
     without_rep, without_hits, without_fps = _score_arm("without_repo", without_preds, selected, without_telemetry)
     with_rep, with_hits, with_fps = _score_arm("with_repo", with_preds, selected, with_telemetry)
@@ -1107,6 +1153,7 @@ def grade_agent_ab(
 
     proven_useful = not comp_findings
     groups = _group_breakdown(selected, without_hits, without_fps, with_hits, with_fps)
+    diffs = _difficulty_breakdown(selected, without_hits, without_fps, with_hits, with_fps)
     usage_split = _verifier_usage_breakdown(selected, without_hits, without_fps, with_hits, with_fps, with_telemetry)
     comp_report = CheckReport(
         name="ab.comparison",
@@ -1123,6 +1170,7 @@ def grade_agent_ab(
             "verifier_used_rate": usage_split["verifier_used_rate"],
             "verifier_usage_split": usage_split,
             "group_breakdown": groups,
+            "difficulty_breakdown": diffs,
             "proven_useful": proven_useful,
         },
         findings=comp_findings,
@@ -1146,6 +1194,7 @@ def grade_agent_ab(
         "baseline_saturated": baseline_saturated,
         "verifier_usage_split": usage_split,
         "group_breakdown": groups,
+        "difficulty_breakdown": diffs,
         "proven_useful": proven_useful,
         "without_duration_ms": without_rep.metrics["total_duration_ms"],
         "with_duration_ms": with_rep.metrics["total_duration_ms"],
@@ -1167,13 +1216,14 @@ def run_agent_ab(
     agent_runner: AgentRunner,
     *,
     task_ids: Sequence[str] | None = None,
+    difficulty: str = "all",
     repo_root: Path | None = None,
     min_catch_lift: float = 0.10,
     max_fp_rate: float = 0.0,
     min_code_match_rate: float = 0.80,
 ) -> tuple[SuiteReport, dict[str, Any]]:
     """Stage isolated workspaces for each task/arm, invoke `agent_runner`, and grade A/B lift."""
-    selected = _select_ab_tasks(task_ids)
+    selected = _select_ab_tasks(task_ids, difficulty=difficulty)
     preds: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}
     telemetry: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}
 
@@ -1220,6 +1270,7 @@ def run_agent_ab(
         preds["without_repo"],
         preds["with_repo"],
         task_ids=task_ids,
+        difficulty=difficulty,
         without_telemetry=telemetry["without_repo"],
         with_telemetry=telemetry["with_repo"],
         min_catch_lift=min_catch_lift,
@@ -1238,6 +1289,7 @@ def stage_blind_ab_suite(
     out_dir: Path,
     *,
     task_ids: Sequence[str] | None = None,
+    difficulty: str = "all",
     seed: int = 0,
     repo_root: Path | None = None,
 ) -> Path:
@@ -1247,7 +1299,7 @@ def stage_blind_ab_suite(
     at `out_dir / "without_repo"` or `out_dir / "with_repo"` receives no `task_id` or `red`/`green`
     filename hints.
     """
-    selected = _select_ab_tasks(task_ids)
+    selected = _select_ab_tasks(task_ids, difficulty=difficulty)
     out_dir = out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
@@ -1362,6 +1414,22 @@ def _spread(values: Sequence[float]) -> dict[str, float]:
     }
 
 
+def _means_by_key(suites: Sequence[SuiteReport], summary_key: str) -> dict[str, dict[str, Any]]:
+    names = sorted({g for s in suites for g in s.summary.get(summary_key, {})})
+    out: dict[str, dict[str, Any]] = {}
+    for name in names:
+        rows = [s.summary[summary_key][name] for s in suites if name in s.summary.get(summary_key, {})]
+        out[name] = {
+            "tasks": rows[0]["tasks"],
+            "without_red_mean": round(sum(r["without_red_catch_rate"] for r in rows) / len(rows), 4),
+            "with_red_mean": round(sum(r["with_red_catch_rate"] for r in rows) / len(rows), 4),
+            "lift_spread": _spread([float(r["red_catch_lift"]) for r in rows]),
+            "without_fp_mean": round(sum(r["without_fp_rate"] for r in rows) / len(rows), 4),
+            "with_fp_mean": round(sum(r["with_fp_rate"] for r in rows) / len(rows), 4),
+        }
+    return out
+
+
 def summarize_multi_seed_ab(
     suites: Sequence[SuiteReport],
     *,
@@ -1389,18 +1457,8 @@ def summarize_multi_seed_ab(
     r_code_mean = round(sum(r_codes) / len(r_codes), 4)
     all_sat = all(bool(s.summary.get("baseline_saturated")) for s in suites)
 
-    group_names = sorted({g for s in suites for g in s.summary.get("group_breakdown", {})})
-    group_means: dict[str, dict[str, Any]] = {}
-    for g in group_names:
-        rows = [s.summary["group_breakdown"][g] for s in suites if g in s.summary.get("group_breakdown", {})]
-        group_means[g] = {
-            "tasks": rows[0]["tasks"],
-            "without_red_mean": round(sum(r["without_red_catch_rate"] for r in rows) / len(rows), 4),
-            "with_red_mean": round(sum(r["with_red_catch_rate"] for r in rows) / len(rows), 4),
-            "lift_spread": _spread([float(r["red_catch_lift"]) for r in rows]),
-            "without_fp_mean": round(sum(r["without_fp_rate"] for r in rows) / len(rows), 4),
-            "with_fp_mean": round(sum(r["with_fp_rate"] for r in rows) / len(rows), 4),
-        }
+    group_means = _means_by_key(suites, "group_breakdown")
+    difficulty_means = _means_by_key(suites, "difficulty_breakdown")
 
     findings: list[Finding] = []
     if all_sat:
@@ -1455,6 +1513,7 @@ def summarize_multi_seed_ab(
         "with_verifier_used": sum(int(s.summary.get("with_verifier_used", 0)) for s in suites),
         "verifier_usage_split": multi_usage_split,
         "group_means": group_means,
+        "difficulty_means": difficulty_means,
         "proven_useful": proven,
     }
     rep = CheckReport(

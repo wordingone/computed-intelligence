@@ -44,12 +44,14 @@ _FORBIDDEN_LEAK_TOKENS = (
 
 
 def test_heldout_ab_tasks_are_valid_leak_free_and_disjoint_from_catalog_snippets() -> None:
-    assert len(HELDOUT_AB_TASKS) >= 24
+    assert len(HELDOUT_AB_TASKS) >= 36
     groups = {t.source_group for t in HELDOUT_AB_TASKS}
-    assert groups == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
+    assert groups == {"repo_modeled", "external_real_fault", "ambiguous_specification", "hard_ml_numerical"}
     assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "repo_modeled") >= 10
     assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "external_real_fault") >= 10
     assert sum(1 for t in HELDOUT_AB_TASKS if t.source_group == "ambiguous_specification") == 2
+    assert sum(1 for t in HELDOUT_AB_TASKS if t.difficulty == "easy") == 24
+    assert sum(1 for t in HELDOUT_AB_TASKS if t.difficulty == "hard") >= 12
     catalog_snippets = {src.strip() for src in BLIND_REVIEW_SNIPPETS.values()}
 
     for task in HELDOUT_AB_TASKS:
@@ -84,14 +86,13 @@ def test_stage_ab_workspace_isolates_ground_truth_in_with_repo_arm(tmp_path: Pat
     assert (bare_ws / "TASK.md").read_text(encoding="utf-8") == (repo_ws / "TASK.md").read_text(encoding="utf-8")
     assert (repo_ws / "candidate.py").is_file()
     assert (repo_ws / "TASK.md").is_file()
-    bundle = repo_ws / "computed_intelligence_repo"
-    assert (bundle / "src" / "computed_intelligence").is_dir()
-    assert (bundle / "skills").is_dir()
-    assert (bundle / "pyproject.toml").is_file()
-    assert (bundle / "AGENTS.md").is_file()
-    assert not (bundle / "benchmarks").exists()
-    assert not (bundle / "tests").exists()
-    assert not (bundle / ".git").exists()
+    assert (repo_ws / "src" / "computed_intelligence").is_dir()
+    assert (repo_ws / "skills").is_dir()
+    assert (repo_ws / "pyproject.toml").is_file()
+    assert (repo_ws / "AGENTS.md").is_file()
+    assert not (repo_ws / "benchmarks").exists()
+    assert not (repo_ws / "tests").exists()
+    assert not (repo_ws / ".git").exists()
 
 
 def _build_preds(caught_ids: set[str], fp_ids: set[str] = set()) -> dict[str, dict[str, Any]]:
@@ -132,7 +133,7 @@ def test_run_agent_ab_measures_positive_lift_and_telemetry() -> None:
     def fake_agent(workspace: Path, arm: str, task_id: str, polarity: str) -> dict[str, Any]:
         assert (workspace / "candidate.py").is_file()
         assert (workspace / "TASK.md").is_file()
-        has_repo = (workspace / "computed_intelligence_repo" / "src").is_dir()
+        has_repo = (workspace / "src").is_dir() and (workspace / "AGENTS.md").is_file()
         if arm == "without_repo":
             assert not has_repo
             caught = polarity == "red" and task_id in bare_caught
@@ -145,8 +146,8 @@ def test_run_agent_ab_measures_positive_lift_and_telemetry() -> None:
             }
         assert arm == "with_repo"
         assert has_repo
-        assert not (workspace / "computed_intelligence_repo" / "benchmarks").exists()
-        assert not (workspace / "computed_intelligence_repo" / "tests").exists()
+        assert not (workspace / "benchmarks").exists()
+        assert not (workspace / "tests").exists()
         caught = polarity == "red"
         codes = [task_map[task_id].expected_red_codes[0]] if caught else []
         return {
@@ -167,7 +168,9 @@ def test_run_agent_ab_measures_positive_lift_and_telemetry() -> None:
     assert s["caught_only_without_repo"] == 0
     assert s["fp_only_with_repo"] == 0
     assert s["red_catch_lift"] == round((len(HELDOUT_AB_TASKS) - 2) / len(HELDOUT_AB_TASKS), 4)
-    assert set(s["group_breakdown"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
+    assert set(s["group_breakdown"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification", "hard_ml_numerical"}
+    assert set(s["difficulty_breakdown"]) == {"easy", "hard"}
+    assert s["difficulty_breakdown"]["hard"]["tasks"] >= 12
     assert s["without_tokens"] == len(HELDOUT_AB_TASKS) * 200
     assert s["with_tokens"] == len(HELDOUT_AB_TASKS) * 500
     assert s["without_tool_calls"] == 0
@@ -275,8 +278,9 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
             assert (case_dir / "candidate.py").is_file()
             assert (case_dir / "TASK.md").is_file()
             if arm_name == "with_repo":
-                assert (case_dir / "computed_intelligence_repo" / "src").is_dir()
-                assert not (case_dir / "computed_intelligence_repo" / "tests").exists()
+                assert (case_dir / "src").is_dir()
+                assert (case_dir / "AGENTS.md").is_file()
+                assert not (case_dir / "tests").exists()
             task = task_map[meta["task_id"]]
             is_red = meta["polarity"] == "red"
             if arm_name == "without_repo":
@@ -340,7 +344,14 @@ def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
     assert multi.summary["seeds"] == 2
     assert multi.summary["proven_useful"] is True
     assert multi.summary["lift_spread"]["min"] < multi.summary["lift_spread"]["max"]
-    assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification"}
+    assert set(multi.summary["group_means"]) == {"repo_modeled", "external_real_fault", "ambiguous_specification", "hard_ml_numerical"}
+    assert set(multi.summary["difficulty_means"]) == {"easy", "hard"}
+    hard_stage = tmp_path / "hard_ab"
+    assert main(["ab-bench", "--stage-out", str(hard_stage), "--difficulty", "hard", "--seed", "1", "--format", "json"]) == 0
+    _ = capsys.readouterr()
+    hard_m = json.loads((hard_stage / "manifest.json").read_text(encoding="utf-8"))
+    assert len(hard_m["arms"]["without_repo"]) == 24
+    assert len(hard_m["arms"]["with_repo"]) == 24
     msplit = multi.summary["verifier_usage_split"]
     assert msplit["total_cases"] == expected_n * 2
     assert msplit["verifier_used_cases"] == expected_n * 2 - 2

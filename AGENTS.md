@@ -10,9 +10,9 @@
 # Installed CLI:
 ci-verify audit <path/to/file.py> --format json
 
-# Zero-install from any checkout (POSIX / PowerShell):
-PYTHONPATH=<repo_root>/src python -m computed_intelligence audit <path/to/file.py> --format json
-# $env:PYTHONPATH="<repo_root>/src"; python -m computed_intelligence audit <path/to/file.py> --format json
+# Zero-install from repository root (POSIX / PowerShell):
+PYTHONPATH=src python -m computed_intelligence audit <path/to/file.py> --format json
+# $env:PYTHONPATH="src"; python -m computed_intelligence audit <path/to/file.py> --format json
 ```
 
 - Output JSON contains `status` (`"PASS"` or `"FAIL"`), `findings[].code` (exact fault code), `findings[].message`, and `findings[].evidence`.

@@ -10,9 +10,9 @@
 # Installed CLI:
 ci-verify audit <path/to/file.py> --format json
 
-# Zero-install from a checkout (POSIX / PowerShell):
-PYTHONPATH=<repo_root>/src python -m computed_intelligence audit <path/to/file.py> --format json
-# $env:PYTHONPATH="<repo_root>/src"; python -m computed_intelligence audit <path/to/file.py> --format json
+# Zero-install from repository root (POSIX / PowerShell):
+PYTHONPATH=src python -m computed_intelligence audit <path/to/file.py> --format json
+# $env:PYTHONPATH="src"; python -m computed_intelligence audit <path/to/file.py> --format json
 ```
 
 Returns `status` (`PASS`/`FAIL`), `findings[].code`, `message`, and `evidence` (exit `0` PASS, `1` FAIL, `2` error). Paired red/green planted-fault benchmarks and vendor-neutral audit skills are also included.
@@ -64,19 +64,24 @@ Graduation gate (`ci-verify grade-review`): **100% red catch rate**, **0% green 
 
 ## Controlled Agent A/B Benchmark (`without_repo` vs. `with_repo`)
 
-To measure whether an agent actually benefits from this repository's verifiers and skills rather than relying on priors alone, `benchmarks/agent_ab.py` (`ci-verify ab-bench`) evaluates an agent across 22 unseen held-out paired tasks (`AB-01`..`AB-11` `repo_modeled` and `AB-12`..`AB-22` `external_real_fault`; `4.55%` per task) in two isolated workspace arms with an identical, neutral `TASK.md`:
+To measure whether an agent benefits from this repository's verifiers and skills rather than relying on priors alone, `benchmarks/agent_ab.py` (`ci-verify ab-bench`) evaluates an agent across `36` held-out paired tasks (`24` `easy` tasks: `AB-01..AB-24` across `repo_modeled`, `external_real_fault`, and `ambiguous_specification`; plus `12` `hard` multi-helper numerical tasks `AB-25..AB-36` under `hard_ml_numerical`) in two isolated workspace arms with an identical, neutral `TASK.md`:
 
-- **`without_repo`:** Stages only `candidate.py` and the neutral `TASK.md`.
-- **`with_repo`:** Additionally stages a leak-free bundle (`src/`, `skills/`, `pyproject.toml`, `README.md`, `LICENSE`) while excluding `benchmarks/`, `tests/`, and `.git/`.
+- **`without_repo`:** Stages only `candidate.py` and the neutral `TASK.md` in an otherwise empty folder.
+- **`with_repo`:** Stages `candidate.py` and the identical `TASK.md` at the root of a clean repository checkout (`AGENTS.md`, `README.md`, `src/`, `skills/`, `pyproject.toml`, `LICENSE` at cwd root; excluding `benchmarks/`, `tests/`, and `.git/`).
 
-Use `proven_useful` (`grade_agent_ab` / `summarize_multi_seed_ab`) to enforce a strict usefulness bar: non-saturated baseline, positive `red_catch_lift` (>= `0.10`), zero false-positive regression (`with_fp <= without_fp` and `<= max_fp_rate`), and `code_match_rate >= 0.80`:
+### Current Empirical Status
+
+1. **Agents handed the repository did not use it (`0` of `240` cases across 5 seeds on the 24-task easy suite):** So no empirical usefulness has been shown yet.
+2. **Tool vs. model alone on that 24-task easy suite:** Running `ci-verify audit` alone catches `20` of `24` (`0.8333`) with `0` false alarms, while the model alone (`claude-sonnet-5-5-low`) catches `0.8750` with `0.0417` false alarms (`0.0000` across the `22` well-specified tasks). On this easy suite, the tool does not beat the model's own reading, so even full adoption could show little lift.
+
+Use `proven_useful` (`grade_agent_ab` / `summarize_multi_seed_ab`) alongside `difficulty_means`, `group_means`, and `verifier_usage_split` (`used` vs. `not_used`) to evaluate both `easy` and `hard` subsets independently:
 
 ```bash
-# List the 22 held-out A/B audit tasks (with source_group)
+# List all 36 held-out A/B audit tasks (with difficulty and source_group)
 ci-verify ab-bench --list-tasks
 
 # Stage shuffled, polarity-blind without_repo/with_repo workspaces + manifest.json
-ci-verify ab-bench --stage-out /tmp/blind_ab --seed 0
+ci-verify ab-bench --stage-out /tmp/blind_ab --difficulty hard --seed 0
 
 # Grade agent verdict.json replies written under the staged workspaces
 ci-verify ab-bench --grade-blind /tmp/blind_ab/manifest.json --out-predictions ab_predictions.json --format markdown

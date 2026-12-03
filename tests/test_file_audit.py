@@ -114,3 +114,10 @@ def test_audit_python_file_has_zero_false_positives_on_repo_src_and_green_tasks(
         green_path = _write_py(tmp_path, f"{task.task_id.lower()}_green.py", task.green_code)
         rep = audit_python_file(green_path)
         assert rep.passed is True, f"False positive on {task.task_id}:green: {[(f.code, f.message) for f in rep.findings]}"
+        if task.difficulty == "hard":
+            red_path = _write_py(tmp_path, f"{task.task_id.lower()}_red.py", task.red_code)
+            rrep = audit_python_file(red_path)
+            assert rrep.passed is False, f"Missed hard task {task.task_id}:red"
+            assert set(task.expected_red_codes).issubset({f.code for f in rrep.findings}), (
+                f"Wrong code on {task.task_id}: expected {task.expected_red_codes}, got {[f.code for f in rrep.findings]}"
+            )
