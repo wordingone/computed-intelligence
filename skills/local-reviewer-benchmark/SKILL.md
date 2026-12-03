@@ -18,7 +18,18 @@ ci-verify bench --format json
 
 ## Step 2: Evaluate the Candidate Reviewer
 
-Present each paired fixture (`<CASE_ID>:red` and `<CASE_ID>:green` from `benchmarks/cases/`) to the candidate reviewer without revealing which arm is buggy, and record its structured verdicts in a JSON file:
+Run the built-in blind evaluation harness directly against any OpenAI-compatible local or cloud server (comparing **bare** review vs. **tool-assisted** review with deterministic `ci-verify` evidence):
+
+```bash
+ci-verify eval-reviewer \
+  --base-url http://127.0.0.1:8080/v1 \
+  --model local-reviewer \
+  --mode compare \
+  --out-predictions predictions.json \
+  --format markdown
+```
+
+Or present each paired fixture (`<CASE_ID>:red` and `<CASE_ID>:green` from `benchmarks/cases/`) manually without revealing which arm is buggy, and record structured verdicts in a JSON file:
 
 ```json
 {

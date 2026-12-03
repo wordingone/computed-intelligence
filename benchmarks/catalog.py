@@ -241,6 +241,7 @@ def run_benchmark(case_ids: Sequence[str] | None = None) -> SuiteReport:
 def grade_reviewer_predictions(
     predictions: Mapping[str, Mapping[str, Any]],
     *,
+    case_ids: Sequence[str] | None = None,
     min_code_match_rate: float = 0.90,
 ) -> CheckReport:
     """Grade a local or cloud ML reviewer's verdicts against the planted-fault benchmark catalog.
@@ -258,13 +259,20 @@ def grade_reviewer_predictions(
       - >= `min_code_match_rate` exact defect-code identification across red cases
     """
     t0 = time.perf_counter()
-    total = len(BENCHMARK_CASES)
+    if case_ids:
+        wanted = {c.upper() for c in case_ids}
+        selected = tuple(c for c in BENCHMARK_CASES if c.case_id.upper() in wanted)
+        if not selected:
+            raise ValueError(f"No benchmark cases matched: {list(case_ids)}")
+    else:
+        selected = BENCHMARK_CASES
+    total = len(selected)
     red_hits = 0
     red_code_hits = 0
     green_fp = 0
     findings: list[Finding] = []
 
-    for case in BENCHMARK_CASES:
+    for case in selected:
         red_key = f"{case.case_id}:red"
         green_key = f"{case.case_id}:green"
         red_pred = predictions.get(red_key, {})

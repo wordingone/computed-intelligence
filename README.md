@@ -35,6 +35,9 @@ ci-verify bench --format markdown
 # Run all 3 reference CPU toy-task learning probes (~2.7 s on Linux CPU)
 ci-verify toy-task --task all --seed 0 --format markdown
 
+# Evaluate any OpenAI-compatible local/cloud reviewer (bare vs. tool-assisted)
+ci-verify eval-reviewer --base-url http://127.0.0.1:8080/v1 --model local-reviewer --mode compare
+
 # Grade a candidate reviewer's JSON verdicts against the graduation gate
 ci-verify grade-review predictions.json --min-code-match-rate 0.90
 

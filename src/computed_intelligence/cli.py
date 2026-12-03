@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
@@ -106,6 +107,34 @@ def _cmd_grade_review(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def _cmd_eval_reviewer(args: argparse.Namespace) -> int:
+    from benchmarks.reviewer_harness import ReviewerEndpointConfig, evaluate_reviewer
+
+    api_key = args.api_key if args.api_key is not None else os.environ.get("OPENAI_API_KEY", "")
+    cfg = ReviewerEndpointConfig(
+        base_url=args.base_url,
+        model=args.model,
+        api_key=api_key,
+        temperature=args.temperature,
+        max_tokens=args.max_tokens,
+        timeout_s=args.timeout,
+    )
+    suite, predictions = evaluate_reviewer(
+        cfg,
+        mode=args.mode,
+        case_ids=args.cases or None,
+        min_code_match_rate=args.min_code_match_rate,
+    )
+    if args.out_predictions:
+        out_path = Path(args.out_predictions)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(predictions, indent=2, sort_keys=True), encoding="utf-8")
+    _emit(suite, args.format)
+    # In compare mode, pass if the tool-assisted arm graduated (even when bare alone fails).
+    final_passed = suite.reports[-1].passed if args.mode == "compare" else suite.passed
+    return 0 if final_passed else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ci-verify",
@@ -140,6 +169,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_grade.add_argument("--min-code-match-rate", type=float, default=0.90)
     p_grade.add_argument("--format", choices=("markdown", "json"), default="markdown")
     p_grade.set_defaults(func=_cmd_grade_review)
+
+    p_eval = sub.add_parser(
+        "eval-reviewer",
+        help="Evaluate a local or remote OpenAI-compatible reviewer (bare vs. tool-assisted) on blind planted-fault cases.",
+    )
+    p_eval.add_argument("--base-url", required=True, help="OpenAI-compatible API base URL (e.g. http://127.0.0.1:8080/v1).")
+    p_eval.add_argument("--model", required=True, help="Model identifier served by the endpoint.")
+    p_eval.add_argument("--api-key", default=None, help="Optional API key (defaults to OPENAI_API_KEY env var if set).")
+    p_eval.add_argument("--mode", choices=("bare", "assisted", "compare"), default="compare")
+    p_eval.add_argument("--cases", nargs="*", help="Optional subset of case IDs (e.g. GF-01 TM-01).")
+    p_eval.add_argument("--temperature", type=float, default=0.0)
+    p_eval.add_argument("--max-tokens", type=int, default=512)
+    p_eval.add_argument("--timeout", type=float, default=120.0)
+    p_eval.add_argument("--min-code-match-rate", type=float, default=0.90)
+    p_eval.add_argument("--out-predictions", help="Optional output path to save raw predictions JSON.")
+    p_eval.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p_eval.set_defaults(func=_cmd_eval_reviewer)
 
     return parser
 
