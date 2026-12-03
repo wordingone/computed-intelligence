@@ -36,3 +36,6 @@ jobs:
 
       - name: Run repository hygiene scan
         run: ci-verify hygiene . --allow tests/test_hygiene.py --format markdown
+
+      - name: Run static file audit on package source
+        run: ci-verify audit src/ --static-only --format markdown

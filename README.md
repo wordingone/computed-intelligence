@@ -14,8 +14,9 @@
 **Single CLI command:**
 
 ```bash
-# Installed CLI:
+# Installed CLI (single file or CI directory scan):
 ci-verify audit <path/to/file.py> --format json
+ci-verify audit src/ --static-only --format json
 
 # Zero-install from repository root (POSIX / PowerShell):
 PYTHONPATH=src python -m computed_intelligence audit <path/to/file.py> --format json

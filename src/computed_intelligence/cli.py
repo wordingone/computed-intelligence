@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from computed_intelligence.file_audit import audit_python_file
+from computed_intelligence.file_audit import audit_python_file, audit_python_paths
 from computed_intelligence.hygiene import HygieneConfig, scan_repository
 from computed_intelligence.types import CheckReport, SuiteReport
 
@@ -22,13 +22,27 @@ def _emit(report: CheckReport | SuiteReport, fmt: str) -> None:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    target = Path(args.file)
-    if not target.is_file():
-        print(f"error: file not found: {target}", file=sys.stderr)
+    targets = [Path(p) for p in args.paths]
+    for target in targets:
+        if not target.exists():
+            print(f"error: path not found: {target}", file=sys.stderr)
+            return 2
+    ignore_codes = tuple(args.ignore_code or ())
+    if len(targets) == 1 and targets[0].is_file():
+        report = audit_python_file(targets[0], allow_exec=not args.static_only, ignore_codes=ignore_codes)
+        _emit(report, args.format)
+        return 0 if report.passed else 1
+    suite = audit_python_paths(
+        targets,
+        allow_exec=not args.static_only,
+        exclude_globs=tuple(args.exclude or ()),
+        ignore_codes=ignore_codes,
+    )
+    if suite.summary["files_scanned"] == 0:
+        print("error: no Python files matched", file=sys.stderr)
         return 2
-    report = audit_python_file(target, allow_exec=not args.static_only)
-    _emit(report, args.format)
-    return 0 if report.passed else 1
+    _emit(suite, args.format)
+    return 0 if suite.passed else 1
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
@@ -293,9 +307,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_audit = sub.add_parser("audit", help="Run deterministic ML and static AST verifiers on a Python file.")
-    p_audit.add_argument("file", help="Path to the target Python file (e.g. model.py).")
-    p_audit.add_argument("--static-only", action="store_true", help="Skip importing/executing the file; run AST checks only.")
+    p_audit = sub.add_parser("audit", help="Run deterministic ML and static AST verifiers on Python files or directories.")
+    p_audit.add_argument("paths", nargs="+", help="One or more target Python files or directories (e.g. model.py or src/).")
+    p_audit.add_argument("--static-only", action="store_true", help="Skip importing/executing files; run AST checks only.")
+    p_audit.add_argument(
+        "--exclude",
+        action="append",
+        default=None,
+        help="Glob pattern (relative POSIX path or filename) to exclude when scanning directories.",
+    )
+    p_audit.add_argument(
+        "--ignore-code",
+        action="append",
+        default=None,
+        help="Defect code to suppress (repeatable, e.g. --ignore-code STALE_CACHE_KEY).",
+    )
     p_audit.add_argument("--format", choices=("markdown", "json"), default="markdown")
     p_audit.set_defaults(func=_cmd_audit)
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from benchmarks.agent_ab import HELDOUT_AB_TASKS
-from computed_intelligence import audit_python_file
+from computed_intelligence import audit_python_file, audit_python_paths
 from computed_intelligence.cli import main
 
 
@@ -121,3 +121,56 @@ def test_audit_python_file_has_zero_false_positives_on_repo_src_and_green_tasks(
             assert set(task.expected_red_codes).issubset({f.code for f in rrep.findings}), (
                 f"Wrong code on {task.task_id}: expected {task.expected_red_codes}, got {[f.code for f in rrep.findings]}"
             )
+
+
+def test_audit_python_paths_directory_exclude_and_ignore_codes(tmp_path: Path) -> None:
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    _write_py(sub, "clean.py", "def add(a: int, b: int) -> int:\n    return a + b\n")
+    _write_py(
+        sub,
+        "bad_spawn.py",
+        """\
+import subprocess
+
+CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+
+def launch_proc(args: list[str]) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(args, creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS)
+""",
+    )
+    _write_py(
+        sub,
+        "ignored_file.py",
+        """\
+import subprocess
+
+def run_wait(cmd: list[str]) -> int:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc.wait()
+    return proc.returncode
+""",
+    )
+    skip_venv = sub / ".venv"
+    skip_venv.mkdir()
+    _write_py(skip_venv, "bad_venv.py", "def _x() -> None:\n    pass\n")
+    skip_cache = sub / "__pycache__"
+    skip_cache.mkdir()
+    _write_py(skip_cache, "cached.py", "def _y() -> None:\n    pass\n")
+
+    suite_fail = audit_python_paths([sub], allow_exec=False, exclude_globs=["ignored_file.py"])
+    assert suite_fail.passed is False
+    assert suite_fail.summary["files_scanned"] == 2
+    assert suite_fail.summary["files_passed"] == 1
+    assert suite_fail.summary["files_failed"] == 1
+
+    suite_suppressed = audit_python_paths(
+        [sub],
+        allow_exec=False,
+        exclude_globs=["ignored_file.py"],
+        ignore_codes=["WINDOW_DETACHED_FLAG"],
+    )
+    assert suite_suppressed.passed is True
+    assert suite_suppressed.summary["files_scanned"] == 2
+    assert suite_suppressed.summary["total_findings"] == 0

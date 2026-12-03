@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import ast
+import fnmatch
 import importlib.util
 import inspect
 from pathlib import Path
 import sys
 import time
-from typing import Any
+from typing import Any, Sequence
 import uuid
 
 import numpy as np
 
-from computed_intelligence.types import CheckReport, CheckStatus, Finding
+from computed_intelligence.types import CheckReport, CheckStatus, Finding, SuiteReport
 
 try:
     import torch
@@ -22,6 +23,22 @@ except ImportError:  # pragma: no cover - optional runtime dependency
     torch = None  # type: ignore[assignment]
     nn = None  # type: ignore[assignment]
 
+_DEFAULT_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "build",
+        "dist",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "node_modules",
+        ".tox",
+        ".eggs",
+    }
+)
 _SIDE_EFFECT_MODULES = frozenset({"subprocess", "socket", "shutil", "argparse", "importlib"})
 _SIDE_EFFECT_CALLS = frozenset(
     {
@@ -863,13 +880,19 @@ def _static_ast_checks(
                 )
 
 
-def audit_python_file(path: Path, *, allow_exec: bool = True) -> CheckReport:
+def audit_python_file(
+    path: Path,
+    *,
+    allow_exec: bool = True,
+    ignore_codes: Sequence[str] = (),
+) -> CheckReport:
     """Run deterministic ML and static AST verifiers against a Python file."""
     t0 = time.perf_counter()
     target = Path(path)
     source = target.read_text(encoding="utf-8-sig")
     findings: list[Finding] = []
     seen_codes: set[str] = set()
+    ignored = {str(code).strip().upper() for code in ignore_codes if str(code).strip()}
 
     try:
         tree = ast.parse(source, filename=str(target))
@@ -882,11 +905,12 @@ def audit_python_file(path: Path, *, allow_exec: bool = True) -> CheckReport:
                 location=f"line:{exc.lineno or 0}",
             )
         )
+        filtered = [f for f in findings if f.code.upper() not in ignored]
         return CheckReport(
             name="file_audit",
-            status=CheckStatus.FAIL,
-            metrics={"exec_attempted": False, "dynamic_checks": 0, "ast_checked": False},
-            findings=findings,
+            status=CheckStatus.PASS if not filtered else CheckStatus.FAIL,
+            metrics={"exec_attempted": False, "dynamic_checks": 0, "ast_checked": False, "finding_count": len(filtered)},
+            findings=filtered,
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
         )
 
@@ -906,17 +930,89 @@ def audit_python_file(path: Path, *, allow_exec: bool = True) -> CheckReport:
 
     _static_ast_checks(tree, findings, seen_codes)
 
+    raw_finding_count = len(findings)
+    if ignored:
+        findings = [f for f in findings if f.code.upper() not in ignored]
+
+    metrics: dict[str, Any] = {
+        "file": target.name,
+        "exec_attempted": exec_attempted,
+        "exec_loaded": exec_loaded,
+        "dynamic_checks": dynamic_checks,
+        "ast_checked": True,
+        "finding_count": len(findings),
+    }
+    if ignored:
+        metrics["ignored_count"] = raw_finding_count - len(findings)
+
     return CheckReport(
         name="file_audit",
         status=CheckStatus.PASS if not findings else CheckStatus.FAIL,
-        metrics={
-            "file": target.name,
-            "exec_attempted": exec_attempted,
-            "exec_loaded": exec_loaded,
-            "dynamic_checks": dynamic_checks,
-            "ast_checked": True,
-            "finding_count": len(findings),
-        },
+        metrics=metrics,
         findings=findings,
         duration_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+    )
+
+
+def _matches_exclude(rel_posix: str, filename: str, exclude_globs: Sequence[str]) -> bool:
+    return any(fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(filename, pat) for pat in exclude_globs)
+
+
+def audit_python_paths(
+    paths: Sequence[str | Path],
+    *,
+    allow_exec: bool = True,
+    exclude_globs: Sequence[str] = (),
+    ignore_codes: Sequence[str] = (),
+) -> SuiteReport:
+    """Run `audit_python_file` across one or more Python files or directories."""
+    targets: list[tuple[Path, str]] = []
+    seen_resolved: set[Path] = set()
+
+    for raw_path in paths:
+        entry = Path(raw_path)
+        if entry.is_file():
+            resolved = entry.resolve()
+            if resolved not in seen_resolved:
+                seen_resolved.add(resolved)
+                targets.append((entry, entry.name))
+            continue
+        if entry.is_dir():
+            for py_file in sorted(entry.rglob("*.py")):
+                rel = py_file.relative_to(entry)
+                if any(part in _DEFAULT_SKIP_DIRS for part in rel.parts[:-1]):
+                    continue
+                rel_posix = rel.as_posix()
+                if _matches_exclude(rel_posix, py_file.name, exclude_globs):
+                    continue
+                resolved = py_file.resolve()
+                if resolved not in seen_resolved:
+                    seen_resolved.add(resolved)
+                    targets.append((py_file, rel_posix))
+
+    reports: list[CheckReport] = []
+    for file_path, label in targets:
+        rep = audit_python_file(file_path, allow_exec=allow_exec, ignore_codes=ignore_codes)
+        reports.append(
+            CheckReport(
+                name=f"file_audit:{label}",
+                status=rep.status,
+                metrics={**rep.metrics, "file": label},
+                findings=rep.findings,
+                duration_ms=rep.duration_ms,
+            )
+        )
+
+    files_passed = sum(1 for r in reports if r.passed)
+    return SuiteReport(
+        suite="file-audit",
+        reports=reports,
+        summary={
+            "files_scanned": len(reports),
+            "files_passed": files_passed,
+            "files_failed": len(reports) - files_passed,
+            "total_findings": sum(len(r.findings) for r in reports),
+            "static_only": not allow_exec,
+            "total_duration_ms": round(sum(r.duration_ms for r in reports), 2),
+        },
     )
