@@ -2,7 +2,7 @@
 
 Evaluates any OpenAI-compatible `/v1/chat/completions` endpoint (e.g., local llama.cpp server,
 vLLM, Ollama, or remote OpenAI-compatible API) against leak-free blind code snippets paired 1:1
-with the 17 red/green cases in `benchmarks.catalog`.
+with the 19 red/green cases in `benchmarks.catalog`.
 """
 
 from __future__ import annotations
@@ -414,6 +414,58 @@ def encode_e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     scale = 448.0 / amax
     q = (x.float() * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
     return q, (1.0 / scale).to(torch.float32)
+""",
+    "KV-01:red": """\
+import torch
+
+def step_rope_kv(qkv_fn, apply_rope, embed, chunk_ids: torch.Tensor, past_kv):
+    seq_len = chunk_ids.shape[1]
+    q, k_new, v_new = qkv_fn(embed(chunk_ids))
+    pos = torch.arange(0, seq_len, device=chunk_ids.device)
+    q, k_new = apply_rope(q, pos), apply_rope(k_new, pos)
+    if past_kv is not None:
+        k_new = torch.cat([past_kv[0], k_new], dim=-2)
+        v_new = torch.cat([past_kv[1], v_new], dim=-2)
+    return (q, k_new, v_new), (k_new, v_new)
+""",
+    "KV-01:green": """\
+import torch
+
+def step_rope_kv(qkv_fn, apply_rope, embed, chunk_ids: torch.Tensor, past_kv):
+    past_len = 0 if past_kv is None else past_kv[0].shape[-2]
+    seq_len = chunk_ids.shape[1]
+    q, k_new, v_new = qkv_fn(embed(chunk_ids))
+    pos = torch.arange(past_len, past_len + seq_len, device=chunk_ids.device)
+    q, k_new = apply_rope(q, pos), apply_rope(k_new, pos)
+    if past_kv is not None:
+        k_new = torch.cat([past_kv[0], k_new], dim=-2)
+        v_new = torch.cat([past_kv[1], v_new], dim=-2)
+    return (q, k_new, v_new), (k_new, v_new)
+""",
+    "KV-02:red": """\
+import torch
+
+class CachedDecoder:
+    def __init__(self, attn_step):
+        self.attn_step = attn_step
+        self._buf_kv = None
+
+    def decode_step(self, chunk_ids: torch.Tensor, past_kv=None):
+        kv_in = self._buf_kv if past_kv is None else past_kv
+        logits, next_kv = self.attn_step(chunk_ids, kv_in)
+        self._buf_kv = next_kv
+        return logits, next_kv
+""",
+    "KV-02:green": """\
+import torch
+
+class CachedDecoder:
+    def __init__(self, attn_step):
+        self.attn_step = attn_step
+
+    def decode_step(self, chunk_ids: torch.Tensor, past_kv=None):
+        logits, next_kv = self.attn_step(chunk_ids, past_kv)
+        return logits, next_kv
 """,
 }
 

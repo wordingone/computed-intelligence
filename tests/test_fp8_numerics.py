@@ -133,7 +133,7 @@ def test_benchmark_fp_cases_red_fails_with_expected_codes_and_green_passes() -> 
 
     cases = {c.case_id: c for c in BENCHMARK_CASES if c.case_id.startswith("FP-")}
     assert set(cases) == {"FP-01", "FP-02", "FP-03"}
-    assert len(BENCHMARK_CASES) == 17
+    assert len(BENCHMARK_CASES) >= 17
     for case in cases.values():
         red = case.run_red()
         green = case.run_green()

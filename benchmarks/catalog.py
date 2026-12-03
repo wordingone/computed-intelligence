@@ -32,6 +32,12 @@ from benchmarks.cases.grad_flow_cases import (
     case_gf03_red,
 )
 from benchmarks.cases.judge_audit_cases import case_ja01_green, case_ja01_red
+from benchmarks.cases.kv_cache_cases import (
+    case_kv01_green,
+    case_kv01_red,
+    case_kv02_green,
+    case_kv02_red,
+)
 from benchmarks.cases.projection_ablation_cases import (
     case_pa01_green,
     case_pa01_red,
@@ -202,6 +208,22 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         expected_red_codes=("FP16_SCALAR_DOWNCAST_OPMATH",),
         run_red=case_fp03_red,
         run_green=case_fp03_green,
+    ),
+    BenchmarkCase(
+        case_id="KV-01",
+        category="kv_cache",
+        title="Cached decode computes RoPE positions from 0 instead of past_len offset",
+        expected_red_codes=("KV_CACHE_POSITION_DRIFT",),
+        run_red=case_kv01_red,
+        run_green=case_kv01_green,
+    ),
+    BenchmarkCase(
+        case_id="KV-02",
+        category="kv_cache",
+        title="Stateful KV cache retains prior sequence across past_kv=None resets",
+        expected_red_codes=("KV_CACHE_STATE_LEAK",),
+        run_red=case_kv02_red,
+        run_green=case_kv02_green,
     ),
 )
 

@@ -20,6 +20,7 @@ from computed_intelligence.verifiers.judge_audit import (
     check_panel_independence,
     check_position_bias,
 )
+from computed_intelligence.verifiers.kv_cache import check_kv_cache_parity
 from computed_intelligence.verifiers.projection_ablation import (
     extract_mean_diff_direction,
     orthonormalize_directions,
@@ -48,6 +49,7 @@ __all__ = [
     "check_gold_calibration",
     "check_grad_flow",
     "check_gradient_coverage",
+    "check_kv_cache_parity",
     "check_matrix_rank",
     "check_panel_independence",
     "check_position_bias",
