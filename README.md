@@ -1,5 +1,12 @@
 # computed-intelligence
 
+## Empirical Status
+
+- **Not shown to lift a coding agent handed the repository:** Across four controlled A/B evaluations (`0/12` in Run 1, `0/220` in Run 2, `0/240` in Run 3, and `0/6` in the Run 4 root-checkout adoption probe — **`0 / 478`** `with_repo` cases total), neutral `claude-sonnet-5-5-low` workers never invoked the verifiers (Run 2 lift `0.0000`; Run 3 lift `-0.0167`; Run 4 bare hard pilot `10/12 = 0.8333` red catch / `2/12 = 0.1667` FP halted under the pre-registered `< 0.60` gate). Controlled agent-lift experiments are **stopped** under the pre-registered stopping rule.
+- **What this repository is:** A deterministic, CPU-first Python checker library meant to be **wired explicitly into CI or pre-flight pipelines** (or local-model reviewer tooling), not relied on for passive agent discovery:
+  - Paired planted-fault suite (`ci-verify bench`): **`17/17` (`1.00`)** red catch, **`0/17` (`0.00`)** green false alarms.
+  - Standalone file auditor (`ci-verify audit`): **`20/24` (`0.8333`)** red catch on the easy set and **`12/12` (`1.00`)** red catch on the hard set, with **`0/36` (`0.00`)** green false alarms and **`0`** false alarms across `src/computed_intelligence/**/*.py` (compared to bare model `0.8750` easy / `0.0417` FP and `10/12 = 0.8333` hard / `2/12 = 0.1667` FP).
+
 **What the verifiers are:** Deterministic, CPU-first Python ML/systems verifiers (`grad_flow`, `tensor_math`, `causal_eval`, `fp8_numerics`, `projection_ablation`, `judge_audit`, `quant_parity`, `toy_task`, `hygiene`, and AST safety checks).
 
 **When to run one:** Run `ci-verify audit` **before** approving or rejecting any Python ML, training, evaluation, quantization, or runtime file (training, quantization, evaluation, or runtime code). Visual reading misses silent bypassed modules, FP8/FP16 scalar downcast opmath, rank collapse, transposed stride mismatches, and causal leakage.
@@ -69,10 +76,7 @@ To measure whether an agent benefits from this repository's verifiers and skills
 - **`without_repo`:** Stages only `candidate.py` and the neutral `TASK.md` in an otherwise empty folder.
 - **`with_repo`:** Stages `candidate.py` and the identical `TASK.md` at the root of a clean repository checkout (`AGENTS.md`, `README.md`, `src/`, `skills/`, `pyproject.toml`, `LICENSE` at cwd root; excluding `benchmarks/`, `tests/`, and `.git/`).
 
-### Current Empirical Status
-
-1. **Agents handed the repository did not use it (`0` of `240` cases across 5 seeds on the 24-task easy suite):** So no empirical usefulness has been shown yet.
-2. **Tool vs. model alone on that 24-task easy suite:** Running `ci-verify audit` alone catches `20` of `24` (`0.8333`) with `0` false alarms, while the model alone (`claude-sonnet-5-5-low`) catches `0.8750` with `0.0417` false alarms (`0.0000` across the `22` well-specified tasks). On this easy suite, the tool does not beat the model's own reading, so even full adoption could show little lift.
+See [Empirical Status](#empirical-status) above for the recorded Run 1–4 results and stopping-rule outcome.
 
 Use `proven_useful` (`grade_agent_ab` / `summarize_multi_seed_ab`) alongside `difficulty_means`, `group_means`, and `verifier_usage_split` (`used` vs. `not_used`) to evaluate both `easy` and `hard` subsets independently:
 
