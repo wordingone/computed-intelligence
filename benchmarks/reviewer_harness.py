@@ -467,6 +467,35 @@ class CachedDecoder:
         logits, next_kv = self.attn_step(chunk_ids, past_kv)
         return logits, next_kv
 """,
+    "ML-01:red": """\
+import torch
+
+def compute_router_logits(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    logits = x @ w
+    logits[:, :2] += 12.0
+    logits[:, 2:] -= 12.0
+    return logits
+""",
+    "ML-01:green": """\
+import torch
+
+def compute_router_logits(x: torch.Tensor, w: torch.Tensor, router_bias: torch.Tensor | None = None) -> torch.Tensor:
+    logits = x @ w
+    return logits if router_bias is None else logits + router_bias
+""",
+    "ML-02:red": """\
+import torch
+
+def merge_lora(base_weight: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Tensor, alpha: float) -> torch.Tensor:
+    return base_weight + (lora_b @ lora_a)
+""",
+    "ML-02:green": """\
+import torch
+
+def merge_lora(base_weight: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Tensor, alpha: float) -> torch.Tensor:
+    rank = lora_a.shape[0]
+    return base_weight + (float(alpha) / float(rank)) * (lora_b @ lora_a)
+""",
 }
 
 ALL_DEFECT_CODES: tuple[str, ...] = tuple(

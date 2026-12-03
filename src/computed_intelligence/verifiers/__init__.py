@@ -21,6 +21,10 @@ from computed_intelligence.verifiers.judge_audit import (
     check_position_bias,
 )
 from computed_intelligence.verifiers.kv_cache import check_kv_cache_parity
+from computed_intelligence.verifiers.moe_lora import (
+    check_lora_merge_parity,
+    check_moe_routing_health,
+)
 from computed_intelligence.verifiers.projection_ablation import (
     extract_mean_diff_direction,
     orthonormalize_directions,
@@ -50,7 +54,9 @@ __all__ = [
     "check_grad_flow",
     "check_gradient_coverage",
     "check_kv_cache_parity",
+    "check_lora_merge_parity",
     "check_matrix_rank",
+    "check_moe_routing_health",
     "check_panel_independence",
     "check_position_bias",
     "check_precision_master_weights",

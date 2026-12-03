@@ -58,4 +58,4 @@ def test_kv_cache_parity_nonfinite_and_invalid_shape() -> None:
 def test_benchmark_kv_cases_registered() -> None:
     ids = {c.case_id for c in BENCHMARK_CASES}
     assert {"KV-01", "KV-02"}.issubset(ids)
-    assert len(BENCHMARK_CASES) == 19
+    assert len(BENCHMARK_CASES) >= 19

@@ -38,6 +38,12 @@ from benchmarks.cases.kv_cache_cases import (
     case_kv02_green,
     case_kv02_red,
 )
+from benchmarks.cases.moe_lora_cases import (
+    case_ml01_green,
+    case_ml01_red,
+    case_ml02_green,
+    case_ml02_red,
+)
 from benchmarks.cases.projection_ablation_cases import (
     case_pa01_green,
     case_pa01_red,
@@ -224,6 +230,22 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         expected_red_codes=("KV_CACHE_STATE_LEAK",),
         run_red=case_kv02_red,
         run_green=case_kv02_green,
+    ),
+    BenchmarkCase(
+        case_id="ML-01",
+        category="moe_lora",
+        title="Sparse MoE router collapse starves inactive experts",
+        expected_red_codes=("MOE_EXPERT_COLLAPSE",),
+        run_red=case_ml01_red,
+        run_green=case_ml01_green,
+    ),
+    BenchmarkCase(
+        case_id="ML-02",
+        category="moe_lora",
+        title="LoRA merge omits alpha / rank scaling factor",
+        expected_red_codes=("LORA_SCALE_MISMATCH",),
+        run_red=case_ml02_red,
+        run_green=case_ml02_green,
     ),
 )
 
