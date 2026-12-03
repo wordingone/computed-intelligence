@@ -5,6 +5,11 @@ from computed_intelligence.verifiers.causal_eval import (
     check_eval_uses_trained_weights,
     check_split_leakage,
 )
+from computed_intelligence.verifiers.fp8_numerics import (
+    check_fp8_mul_opmath,
+    check_fp8_scale_stability,
+    check_quant_cache_aliasing,
+)
 from computed_intelligence.verifiers.grad_flow import (
     check_grad_flow,
     check_gradient_coverage,
@@ -14,6 +19,12 @@ from computed_intelligence.verifiers.judge_audit import (
     check_gold_calibration,
     check_panel_independence,
     check_position_bias,
+)
+from computed_intelligence.verifiers.projection_ablation import (
+    extract_mean_diff_direction,
+    orthonormalize_directions,
+    project_out_subspace,
+    verify_orthogonal_projection,
 )
 from computed_intelligence.verifiers.quant_parity import (
     check_quant_logit_parity,
@@ -32,6 +43,8 @@ from computed_intelligence.verifiers.toy_task import (
 __all__ = [
     "check_causal_alignment",
     "check_eval_uses_trained_weights",
+    "check_fp8_mul_opmath",
+    "check_fp8_scale_stability",
     "check_gold_calibration",
     "check_grad_flow",
     "check_gradient_coverage",
@@ -39,11 +52,16 @@ __all__ = [
     "check_panel_independence",
     "check_position_bias",
     "check_precision_master_weights",
+    "check_quant_cache_aliasing",
     "check_quant_logit_parity",
     "check_split_leakage",
     "check_stride_parity",
     "check_tokenizer_parity",
+    "extract_mean_diff_direction",
+    "orthonormalize_directions",
+    "project_out_subspace",
     "run_associative_recall_toy",
     "run_causal_shift_toy",
     "run_sparse_moe_toy",
+    "verify_orthogonal_projection",
 ]

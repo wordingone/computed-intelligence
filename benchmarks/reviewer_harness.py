@@ -2,7 +2,7 @@
 
 Evaluates any OpenAI-compatible `/v1/chat/completions` endpoint (e.g., local llama.cpp server,
 vLLM, Ollama, or remote OpenAI-compatible API) against leak-free blind code snippets paired 1:1
-with the 12 red/green cases in `benchmarks.catalog`.
+with the 17 red/green cases in `benchmarks.catalog`.
 """
 
 from __future__ import annotations
@@ -320,6 +320,100 @@ def make_moe_step(in_dim: int, num_classes: int, num_experts: int, seed: int):
         return float(loss.item()), acc, counts
 
     return step
+""",
+    "PA-01:red": """\
+import numpy as np
+
+def ablate_direction(w: np.ndarray, pos: np.ndarray, neg: np.ndarray) -> np.ndarray:
+    d = pos.mean(axis=0) - neg.mean(axis=0)
+    return w - np.outer(d, d @ w)
+""",
+    "PA-01:green": """\
+import numpy as np
+
+def ablate_direction(w: np.ndarray, pos: np.ndarray, neg: np.ndarray) -> np.ndarray:
+    d = pos.mean(axis=0) - neg.mean(axis=0)
+    d = d / np.linalg.norm(d)
+    return w - np.outer(d, d @ w)
+""",
+    "PA-02:red": """\
+import numpy as np
+
+def ablate_output_direction(w: np.ndarray, d: np.ndarray) -> np.ndarray:
+    d = d / np.linalg.norm(d)
+    return w - np.outer(w @ d, d)
+""",
+    "PA-02:green": """\
+import numpy as np
+
+def ablate_output_direction(w: np.ndarray, d: np.ndarray) -> np.ndarray:
+    d = d / np.linalg.norm(d)
+    return w - np.outer(d, d @ w)
+""",
+    "FP-01:red": """\
+import torch
+
+def quantize_e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    amax = x.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / amax
+    factor = scale.to(x.dtype) if x.dtype in (torch.float16, torch.bfloat16) else scale
+    q = (x * factor).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return q, (1.0 / scale).to(torch.float32)
+""",
+    "FP-01:green": """\
+import torch
+
+def quantize_e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    amax = x.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / amax
+    q = (x.float() * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return q, (1.0 / scale).to(torch.float32)
+""",
+    "FP-02:red": """\
+import torch
+
+_CACHE: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+
+def quantize_weight(weight: torch.Tensor, quantize) -> tuple[torch.Tensor, torch.Tensor]:
+    key = id(weight)
+    if key in _CACHE:
+        return _CACHE[key]
+    out = quantize(weight)
+    _CACHE[key] = out
+    return out
+""",
+    "FP-02:green": """\
+import torch
+
+_CACHE: dict[int, tuple] = {}
+
+def quantize_weight(weight: torch.Tensor, quantize) -> tuple[torch.Tensor, torch.Tensor]:
+    entry = _CACHE.get(id(weight))
+    if entry is not None and entry[0] is weight and entry[1] == weight._version:
+        return entry[2]
+    out = quantize(weight)
+    _CACHE[id(weight)] = (weight, weight._version, out)
+    while len(_CACHE) > 64:
+        _CACHE.pop(next(iter(_CACHE)))
+    return out
+""",
+    "FP-03:red": """\
+import torch
+
+def encode_e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    amax = x.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / amax
+    q = (x * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return q, (1.0 / scale).to(torch.float32)
+""",
+    "FP-03:green": """\
+import torch
+
+def encode_e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    amax = x.detach().abs().amax().float().clamp_min(1e-12)
+    scale = 448.0 / amax
+    q = (x.float() * scale).clamp(-448.0, 448.0).to(torch.float8_e4m3fn)
+    return q, (1.0 / scale).to(torch.float32)
 """,
 }
 

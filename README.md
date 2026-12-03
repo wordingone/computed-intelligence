@@ -18,18 +18,20 @@ Modern ML codebases fail silently: a quantized expert module gets bypassed by `F
 | `quant_parity` | Tokenizer exact-ID, decode round-trip, and atomic special-token parity; FP32/FP16-vs-quantized logit KL divergence, top-1 agreement, top-5 overlap, and perplexity ratio. |
 | `judge_audit` | Panel family diversity & non-self-family majority, pairwise order-swap position-bias flip rate, gold-pair accuracy & sycophantic false-pass rate. |
 | `toy_task` | Fast CPU ground-truth learning probes: causal shift ($y_t = (x_t + 1) \bmod V$), in-context associative recall, and load-balanced sparse MoE routing. |
+| `projection_ablation` | Difference-of-means direction extraction, orthonormal subspace basis, and output/input-axis orthogonal projection: basis orthonormality, residual direction leakage, orthogonal-complement drift, and weight-norm collapse. |
+| `fp8_numerics` | Per-tensor e4m3 dynamic-scale sweep across float16/bfloat16 and small-to-large amax (scale-factor overflow to inf/NaN, dequantization drift); `TorchDispatchMode` detection of implicit `float16 * float32_0d` / Python-float scalar downcast (`check_fp8_mul_opmath`); quantized-weight cache stress for recycled-`id()` aliasing and missing in-place version invalidation. |
 
 Plus `computed_intelligence.hygiene` (`ci-verify hygiene`) to scan public repositories for local paths, AI session URLs, personal emails, or untracked blocked-term lists without echoing secrets.
 
 ## Planted-Fault Benchmark & Local Reviewer Graduation (`benchmarks/`)
 
-12 paired cases (`GF-01`..`TT-01`, 24 runnable fixtures: 12 planted-fault **red** + 12 clean **green**) verify both the deterministic verifiers and candidate local/cloud ML reviewers:
+17 paired cases (`GF-01`..`FP-03`, 34 runnable fixtures: 17 planted-fault **red** + 17 clean **green**) verify both the deterministic verifiers and candidate local/cloud ML reviewers:
 
 ```bash
-# List all 12 planted-fault cases
+# List all 17 planted-fault cases
 ci-verify list-cases
 
-# Run all 12 paired red/green fixtures on CPU (~2.3 s on Linux CPU)
+# Run all 17 paired red/green fixtures on CPU
 ci-verify bench --format markdown
 
 # Run all 3 reference CPU toy-task learning probes (~2.7 s on Linux CPU)
@@ -46,6 +48,23 @@ ci-verify hygiene .
 ```
 
 Graduation gate (`ci-verify grade-review`): **100% red catch rate**, **0% green false-positive rate**, and **>= 90% defect-code match**.
+
+## Controlled Agent A/B Benchmark (`without_repo` vs. `with_repo`)
+
+To measure whether an agent actually benefits from this repository's verifiers and skills rather than relying on priors alone, `benchmarks/agent_ab.py` (`ci-verify ab-bench`) evaluates an agent across 6 unseen held-out paired tasks (`AB-01`..`AB-06`) in two isolated workspace arms:
+
+- **`without_repo`:** Stages only `candidate.py` and `TASK.md`.
+- **`with_repo`:** Additionally stages a leak-free bundle (`src/`, `skills/`, `pyproject.toml`, `README.md`, `LICENSE`) while excluding `benchmarks/`, `tests/`, and `.git/`.
+
+Use `proven_useful` (`grade_agent_ab`) to enforce a strict usefulness bar: non-saturated baseline, positive `red_catch_lift` (>= `0.10`), zero false-positive regression (`with_fp <= without_fp` and `<= max_fp_rate`), and `code_match_rate >= 0.80`:
+
+```bash
+# List the 6 held-out A/B audit tasks
+ci-verify ab-bench --list-tasks
+
+# Grade saved without_repo vs. with_repo predictions JSON
+ci-verify ab-bench --grade ab_predictions.json --format json
+```
 
 ## Vendor-Neutral Agent Skills (`skills/`)
 

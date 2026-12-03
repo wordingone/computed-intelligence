@@ -135,6 +135,52 @@ def _cmd_eval_reviewer(args: argparse.Namespace) -> int:
     return 0 if final_passed else 1
 
 
+def _cmd_ab_bench(args: argparse.Namespace) -> int:
+    from benchmarks.agent_ab import HELDOUT_AB_TASKS, grade_agent_ab
+
+    if args.list_tasks:
+        rows = [
+            {
+                "task_id": t.task_id,
+                "category": t.category,
+                "title": t.title,
+                "expected_red_codes": list(t.expected_red_codes),
+            }
+            for t in HELDOUT_AB_TASKS
+        ]
+        if args.format == "json":
+            print(json.dumps(rows, indent=2))
+        else:
+            for r in rows:
+                codes = ", ".join(r["expected_red_codes"])
+                print(f"{r['task_id']} | {r['category']:19s} | {r['title']} [{codes}]")
+        return 0
+
+    if not args.grade:
+        print("error: specify --list-tasks or --grade <predictions.json>", file=sys.stderr)
+        return 2
+
+    grade_path = Path(args.grade)
+    if not grade_path.is_file():
+        print(f"error: A/B predictions file not found: {grade_path}", file=sys.stderr)
+        return 2
+
+    data = json.loads(grade_path.read_text(encoding="utf-8"))
+    telem = data.get("telemetry", {}) if isinstance(data, dict) else {}
+    suite = grade_agent_ab(
+        data.get("without_repo", {}),
+        data.get("with_repo", {}),
+        without_telemetry=telem.get("without_repo"),
+        with_telemetry=telem.get("with_repo"),
+        min_catch_lift=args.min_catch_lift,
+        max_fp_rate=args.max_fp_rate,
+        min_code_match_rate=args.min_code_match_rate,
+    )
+    fmt = "markdown" if args.format == "text" else args.format
+    _emit(suite, fmt)
+    return 0 if suite.summary.get("proven_useful") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ci-verify",
@@ -186,6 +232,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--out-predictions", help="Optional output path to save raw predictions JSON.")
     p_eval.add_argument("--format", choices=("markdown", "json"), default="markdown")
     p_eval.set_defaults(func=_cmd_eval_reviewer)
+
+    p_ab = sub.add_parser(
+        "ab-bench",
+        help="List or grade controlled without_repo vs. with_repo agent A/B benchmark predictions.",
+    )
+    p_ab.add_argument("--list-tasks", action="store_true", help="List held-out A/B tasks and exit.")
+    p_ab.add_argument("--grade", help="Path to JSON containing without_repo and with_repo predictions.")
+    p_ab.add_argument("--min-catch-lift", type=float, default=0.10)
+    p_ab.add_argument("--max-fp-rate", type=float, default=0.0)
+    p_ab.add_argument("--min-code-match-rate", type=float, default=0.80)
+    p_ab.add_argument("--format", choices=("text", "markdown", "json"), default="markdown")
+    p_ab.set_defaults(func=_cmd_ab_bench)
 
     return parser
 

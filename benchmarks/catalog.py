@@ -15,6 +15,14 @@ from benchmarks.cases.causal_eval_cases import (
     case_ce03_green,
     case_ce03_red,
 )
+from benchmarks.cases.fp8_numerics_cases import (
+    case_fp01_green,
+    case_fp01_red,
+    case_fp02_green,
+    case_fp02_red,
+    case_fp03_green,
+    case_fp03_red,
+)
 from benchmarks.cases.grad_flow_cases import (
     case_gf01_green,
     case_gf01_red,
@@ -24,6 +32,12 @@ from benchmarks.cases.grad_flow_cases import (
     case_gf03_red,
 )
 from benchmarks.cases.judge_audit_cases import case_ja01_green, case_ja01_red
+from benchmarks.cases.projection_ablation_cases import (
+    case_pa01_green,
+    case_pa01_red,
+    case_pa02_green,
+    case_pa02_red,
+)
 from benchmarks.cases.quant_parity_cases import (
     case_qp01_green,
     case_qp01_red,
@@ -148,6 +162,46 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         expected_red_codes=("MOE_ROUTER_COLLAPSE",),
         run_red=case_tt01_red,
         run_green=case_tt01_green,
+    ),
+    BenchmarkCase(
+        case_id="PA-01",
+        category="projection_ablation",
+        title="Unnormalized mean-diff direction outer-product subtraction",
+        expected_red_codes=("NON_ORTHONORMAL_BASIS", "RESIDUAL_DIRECTION_LEAKAGE"),
+        run_red=case_pa01_red,
+        run_green=case_pa01_green,
+    ),
+    BenchmarkCase(
+        case_id="PA-02",
+        category="projection_ablation",
+        title="Wrong-axis projection on square layer",
+        expected_red_codes=("RESIDUAL_DIRECTION_LEAKAGE", "ORTHOGONAL_COMPLEMENT_DRIFT"),
+        run_red=case_pa02_red,
+        run_green=case_pa02_green,
+    ),
+    BenchmarkCase(
+        case_id="FP-01",
+        category="fp8_numerics",
+        title="Float16 dynamic FP8 scale factor overflow to inf/NaN",
+        expected_red_codes=("FP8_SCALE_OVERFLOW_NAN",),
+        run_red=case_fp01_red,
+        run_green=case_fp01_green,
+    ),
+    BenchmarkCase(
+        case_id="FP-02",
+        category="fp8_numerics",
+        title="id()-keyed quantized weight cache without strong reference or version check",
+        expected_red_codes=("STALE_QUANT_CACHE_ALIAS", "STALE_QUANT_CACHE_MUTATION"),
+        run_red=case_fp02_red,
+        run_green=case_fp02_green,
+    ),
+    BenchmarkCase(
+        case_id="FP-03",
+        category="fp8_numerics",
+        title="Implicit float16 multiply with float32 0-d scale tensor under PyTorch scalar promotion",
+        expected_red_codes=("FP16_SCALAR_DOWNCAST_OPMATH",),
+        run_red=case_fp03_red,
+        run_green=case_fp03_green,
     ),
 )
 
