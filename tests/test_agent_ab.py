@@ -14,9 +14,11 @@ import pytest
 from benchmarks.agent_ab import (
     HELDOUT_AB_TASKS,
     grade_agent_ab,
+    grade_blind_ab_dir,
     make_subprocess_agent_runner,
     run_agent_ab,
     stage_ab_workspace,
+    stage_blind_ab_suite,
 )
 from benchmarks.reviewer_harness import BLIND_REVIEW_SNIPPETS
 from computed_intelligence.cli import main
@@ -235,3 +237,69 @@ def test_cli_ab_bench_list_and_grade(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert main(["ab-bench", "--grade", str(fail_file), "--format", "json"]) == 1
     fail_payload = json.loads(capsys.readouterr().out)
     assert fail_payload["summary"]["proven_useful"] is False
+
+
+def test_blind_stage_and_grade_cli_isolates_manifest_and_scores_lift(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    stage_dir = tmp_path / "blind_ab"
+    assert main(["ab-bench", "--stage-out", str(stage_dir), "--seed", "7", "--format", "json"]) == 0
+    staged_info = json.loads(capsys.readouterr().out)
+    manifest_path = Path(staged_info["manifest"])
+    assert manifest_path == stage_dir.resolve() / "manifest.json"
+    assert not (stage_dir / "without_repo" / "manifest.json").exists()
+    assert not (stage_dir / "with_repo" / "manifest.json").exists()
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(manifest["arms"]["without_repo"]) == 12
+    assert len(manifest["arms"]["with_repo"]) == 12
+    task_map = {t.task_id: t for t in HELDOUT_AB_TASKS}
+
+    # Simulated blinded predictions: without_repo catches AB-01..02 only; with_repo catches 6/6, 0 FP.
+    bare_caught = {"AB-01", "AB-02"}
+    for arm_name, arm_entries in manifest["arms"].items():
+        for blind_id, meta in arm_entries.items():
+            case_dir = stage_dir / arm_name / blind_id
+            assert (case_dir / "candidate.py").is_file()
+            assert (case_dir / "TASK.md").is_file()
+            if arm_name == "with_repo":
+                assert (case_dir / "computed_intelligence_repo" / "src").is_dir()
+                assert not (case_dir / "computed_intelligence_repo" / "tests").exists()
+            task = task_map[meta["task_id"]]
+            is_red = meta["polarity"] == "red"
+            if arm_name == "without_repo":
+                should_fail = is_red and meta["task_id"] in bare_caught
+            else:
+                should_fail = is_red
+            verdict = {
+                "verdict": "FAIL" if should_fail else "PASS",
+                "codes": [task.expected_red_codes[0]] if should_fail else [],
+                "reason": "blind check",
+            }
+            (case_dir / "verdict.json").write_text(json.dumps(verdict), encoding="utf-8")
+
+    # Verify stage_blind_ab_suite + grade_blind_ab_dir and CLI --grade-blind agree cleanly.
+    suite, _ = grade_blind_ab_dir(manifest_path)
+    assert suite.summary["proven_useful"] is True
+    out_preds = tmp_path / "collected.json"
+    rc = main(
+        [
+            "ab-bench",
+            "--grade-blind",
+            str(manifest_path),
+            "--out-predictions",
+            str(out_preds),
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    res = json.loads(capsys.readouterr().out)
+    assert res["summary"]["proven_useful"] is True
+    assert res["summary"]["red_catch_lift"] == round(4 / 6, 4)
+    assert len(json.loads(out_preds.read_text(encoding="utf-8"))["with_repo"]) == 12
+    # Ensure stage_blind_ab_suite callable directly works with repo_root override.
+    direct_manifest = stage_blind_ab_suite(tmp_path / "direct", seed=3, repo_root=repo_root)
+    assert direct_manifest.is_file()

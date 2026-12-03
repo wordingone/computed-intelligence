@@ -136,7 +136,15 @@ def _cmd_eval_reviewer(args: argparse.Namespace) -> int:
 
 
 def _cmd_ab_bench(args: argparse.Namespace) -> int:
-    from benchmarks.agent_ab import HELDOUT_AB_TASKS, grade_agent_ab
+    from benchmarks.agent_ab import (
+        HELDOUT_AB_TASKS,
+        grade_agent_ab,
+        grade_blind_ab_dir,
+        make_subprocess_agent_runner,
+        parse_runner_command,
+        run_agent_ab,
+        stage_blind_ab_suite,
+    )
 
     if args.list_tasks:
         rows = [
@@ -156,8 +164,50 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
                 print(f"{r['task_id']} | {r['category']:19s} | {r['title']} [{codes}]")
         return 0
 
+    if args.stage_out:
+        manifest = stage_blind_ab_suite(Path(args.stage_out), seed=args.seed)
+        if args.format == "json":
+            print(json.dumps({"manifest": str(manifest), "seed": args.seed}, indent=2))
+        else:
+            print(f"Staged blind A/B suite: {manifest}")
+        return 0
+
+    fmt = "markdown" if args.format == "text" else args.format
+    if args.grade_blind:
+        mpath = Path(args.grade_blind)
+        if not mpath.is_file():
+            print(f"error: manifest file not found: {mpath}", file=sys.stderr)
+            return 2
+        suite, payload = grade_blind_ab_dir(
+            mpath,
+            min_catch_lift=args.min_catch_lift,
+            max_fp_rate=args.max_fp_rate,
+            min_code_match_rate=args.min_code_match_rate,
+        )
+        if args.out_predictions:
+            out_path = Path(args.out_predictions)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        _emit(suite, fmt)
+        return 0 if suite.summary.get("proven_useful") else 1
+
+    if args.run_cmd:
+        runner = make_subprocess_agent_runner(parse_runner_command(args.run_cmd))
+        suite, payload = run_agent_ab(
+            runner,
+            min_catch_lift=args.min_catch_lift,
+            max_fp_rate=args.max_fp_rate,
+            min_code_match_rate=args.min_code_match_rate,
+        )
+        if args.out_predictions:
+            out_path = Path(args.out_predictions)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+        _emit(suite, fmt)
+        return 0 if suite.summary.get("proven_useful") else 1
+
     if not args.grade:
-        print("error: specify --list-tasks or --grade <predictions.json>", file=sys.stderr)
+        print("error: specify --list-tasks, --stage-out, --grade-blind, --run-cmd, or --grade", file=sys.stderr)
         return 2
 
     grade_path = Path(args.grade)
@@ -176,7 +226,6 @@ def _cmd_ab_bench(args: argparse.Namespace) -> int:
         max_fp_rate=args.max_fp_rate,
         min_code_match_rate=args.min_code_match_rate,
     )
-    fmt = "markdown" if args.format == "text" else args.format
     _emit(suite, fmt)
     return 0 if suite.summary.get("proven_useful") else 1
 
@@ -235,9 +284,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ab = sub.add_parser(
         "ab-bench",
-        help="List or grade controlled without_repo vs. with_repo agent A/B benchmark predictions.",
+        help="List, stage, run, or grade controlled without_repo vs. with_repo agent A/B benchmark predictions.",
     )
     p_ab.add_argument("--list-tasks", action="store_true", help="List held-out A/B tasks and exit.")
+    p_ab.add_argument("--stage-out", help="Stage anonymized shuffled blind workspaces and manifest.json to a directory.")
+    p_ab.add_argument("--seed", type=int, default=0, help="Shuffle seed for --stage-out.")
+    p_ab.add_argument("--grade-blind", help="Path to manifest.json from --stage-out to grade verdict.json replies.")
+    p_ab.add_argument("--run-cmd", help="Command template to invoke across staged workspaces (e.g. 'agent --dir {workspace}').")
+    p_ab.add_argument("--out-predictions", help="Optional path to save graded predictions JSON.")
     p_ab.add_argument("--grade", help="Path to JSON containing without_repo and with_repo predictions.")
     p_ab.add_argument("--min-catch-lift", type=float, default=0.10)
     p_ab.add_argument("--max-fp-rate", type=float, default=0.0)

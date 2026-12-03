@@ -62,7 +62,13 @@ Use `proven_useful` (`grade_agent_ab`) to enforce a strict usefulness bar: non-s
 # List the 6 held-out A/B audit tasks
 ci-verify ab-bench --list-tasks
 
-# Grade saved without_repo vs. with_repo predictions JSON
+# Stage shuffled, polarity-blind without_repo/with_repo workspaces + manifest.json
+ci-verify ab-bench --stage-out /tmp/blind_ab --seed 0
+
+# Grade agent verdict.json replies written under the staged workspaces
+ci-verify ab-bench --grade-blind /tmp/blind_ab/manifest.json --out-predictions ab_predictions.json --format markdown
+
+# Or invoke a CLI agent template across both arms and grade saved predictions
 ci-verify ab-bench --grade ab_predictions.json --format json
 ```
 

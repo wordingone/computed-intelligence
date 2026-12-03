@@ -14,8 +14,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import random
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any
@@ -618,3 +621,119 @@ def run_agent_ab(
         "telemetry": telemetry,
     }
     return suite, payload
+
+
+def stage_blind_ab_suite(
+    out_dir: Path,
+    *,
+    task_ids: Sequence[str] | None = None,
+    seed: int = 0,
+    repo_root: Path | None = None,
+) -> Path:
+    """Stage shuffled, polarity-blind `without_repo` and `with_repo` case folders plus `manifest.json`.
+
+    The manifest sits at `out_dir / "manifest.json"` outside both arm directories so an agent pointed
+    at `out_dir / "without_repo"` or `out_dir / "with_repo"` receives no `task_id` or `red`/`green`
+    filename hints.
+    """
+    selected = _select_ab_tasks(task_ids)
+    out_dir = out_dir.resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(seed)
+    items = [(task, polarity, code) for task in selected for polarity, code in (("red", task.red_code), ("green", task.green_code))]
+
+    manifest: dict[str, Any] = {"seed": seed, "arms": {"without_repo": {}, "with_repo": {}}}
+    for arm_name, include_repo in (("without_repo", False), ("with_repo", True)):
+        order = list(items)
+        rng.shuffle(order)
+        arm_dir = out_dir / arm_name
+        arm_dir.mkdir(parents=True, exist_ok=True)
+        for idx, (task, polarity, code) in enumerate(order, 1):
+            blind_id = f"case_{idx:02d}"
+            stage_ab_workspace(
+                arm_dir / blind_id,
+                code,
+                include_repo=include_repo,
+                category=task.category,
+                allowed_codes=HELD_OUT_DEFECT_CODES,
+                repo_root=repo_root,
+            )
+            manifest["arms"][arm_name][blind_id] = {
+                "task_id": task.task_id,
+                "polarity": polarity,
+            }
+
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
+    return manifest_path
+
+
+def _parse_verdict_file(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict) and "verdict" in data:
+        parsed = {
+            "verdict": str(data.get("verdict", "")).strip().upper() or "PARSE_ERROR",
+            "codes": [str(c).strip().upper() for c in data.get("codes", []) if str(c).strip()],
+            "reason": str(data.get("reason", "")).strip(),
+        }
+        telem = {
+            "duration_ms": float(data.get("duration_ms", 0.0) or 0.0),
+            "tokens": int(data.get("tokens", 0) or 0),
+            "tool_calls": int(data.get("tool_calls", 0) or 0),
+        }
+        return parsed, telem
+    raw = data.get("raw_response", "") if isinstance(data, dict) else str(data)
+    return parse_reviewer_response(str(raw)), {"duration_ms": 0.0, "tokens": 0, "tool_calls": 0}
+
+
+def grade_blind_ab_dir(
+    manifest_path: Path,
+    *,
+    verdict_filename: str = "verdict.json",
+    min_catch_lift: float = 0.10,
+    max_fp_rate: float = 0.0,
+    min_code_match_rate: float = 0.80,
+) -> tuple[SuiteReport, dict[str, Any]]:
+    """Collect `<arm>/<blind_id>/<verdict_filename>` files using `manifest_path` and grade A/B lift."""
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    out_dir = manifest_path.parent
+    preds: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}
+    telemetry: dict[str, dict[str, dict[str, Any]]] = {"without_repo": {}, "with_repo": {}}
+    task_ids_seen: set[str] = set()
+
+    for arm_name in ("without_repo", "with_repo"):
+        arm_map = manifest.get("arms", {}).get(arm_name, {})
+        for blind_id, meta in arm_map.items():
+            key = f"{meta['task_id']}:{meta['polarity']}"
+            task_ids_seen.add(meta["task_id"])
+            vpath = out_dir / arm_name / blind_id / verdict_filename
+            if vpath.is_file():
+                parsed, telem = _parse_verdict_file(vpath)
+            else:
+                parsed = {"verdict": "PARSE_ERROR", "codes": [], "reason": f"Missing verdict file: {vpath.name}"}
+                telem = {"duration_ms": 0.0, "tokens": 0, "tool_calls": 0}
+            preds[arm_name][key] = parsed
+            telemetry[arm_name][key] = telem
+
+    selected_ids = sorted(task_ids_seen) if task_ids_seen else None
+    suite = grade_agent_ab(
+        preds["without_repo"],
+        preds["with_repo"],
+        task_ids=selected_ids,
+        without_telemetry=telemetry["without_repo"],
+        with_telemetry=telemetry["with_repo"],
+        min_catch_lift=min_catch_lift,
+        max_fp_rate=max_fp_rate,
+        min_code_match_rate=min_code_match_rate,
+    )
+    payload = {
+        "without_repo": preds["without_repo"],
+        "with_repo": preds["with_repo"],
+        "telemetry": telemetry,
+    }
+    return suite, payload
+
+
+def parse_runner_command(cmd_text: str) -> list[str]:
+    """Split a CLI runner template into argv tokens across POSIX and Windows shells."""
+    return shlex.split(cmd_text, posix=sys.platform != "win32")
