@@ -44,6 +44,12 @@ from benchmarks.cases.kv_cache_cases import (
     case_kv02_green,
     case_kv02_red,
 )
+from benchmarks.cases.loss_mask_cases import (
+    case_lm01_green,
+    case_lm01_red,
+    case_lm02_green,
+    case_lm02_red,
+)
 from benchmarks.cases.moe_lora_cases import (
     case_ml01_green,
     case_ml01_red,
@@ -268,6 +274,22 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         expected_red_codes=("PADDING_MASK_LEAK",),
         run_red=case_am02_red,
         run_green=case_am02_green,
+    ),
+    BenchmarkCase(
+        case_id="LM-01",
+        category="loss_mask",
+        title="Causal LM loss compares unshifted logits[t] to labels[t] instead of labels[t+1]",
+        expected_red_codes=("LOSS_UNSHIFTED_ALIGNMENT",),
+        run_red=case_lm01_red,
+        run_green=case_lm01_green,
+    ),
+    BenchmarkCase(
+        case_id="LM-02",
+        category="loss_mask",
+        title="Label preprocessing clamps -100 ignore masks to token 0 and trains on padding",
+        expected_red_codes=("MASKED_TOKEN_GRADIENT_LEAK", "MASKED_TOKEN_LOSS_LEAK"),
+        run_red=case_lm02_red,
+        run_green=case_lm02_green,
     ),
 )
 

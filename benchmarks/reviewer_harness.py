@@ -526,6 +526,36 @@ def forward_left_padded(embed, pos_embed, input_ids: torch.Tensor, attention_mas
     pos = (attention_mask.long().cumsum(dim=1) - 1).clamp_min(0)
     return embed(input_ids) + pos_embed(pos)
 """,
+    "LM-01:red": """\
+import torch
+import torch.nn.functional as F
+
+def lm_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    return F.cross_entropy(logits.reshape(-1, logits.shape[-1]), labels.reshape(-1), ignore_index=-100)
+""",
+    "LM-01:green": """\
+import torch
+import torch.nn.functional as F
+
+def lm_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    return F.cross_entropy(logits[:, :-1].reshape(-1, logits.shape[-1]), labels[:, 1:].reshape(-1), ignore_index=-100)
+""",
+    "LM-02:red": """\
+import torch
+import torch.nn.functional as F
+
+def sft_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    targets = labels[:, 1:].clamp_min(0)
+    return F.cross_entropy(logits[:, :-1].reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=-100)
+""",
+    "LM-02:green": """\
+import torch
+import torch.nn.functional as F
+
+def sft_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    targets = labels[:, 1:]
+    return F.cross_entropy(logits[:, :-1].reshape(-1, logits.shape[-1]), targets.reshape(-1), ignore_index=-100)
+""",
 }
 
 ALL_DEFECT_CODES: tuple[str, ...] = tuple(

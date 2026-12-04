@@ -92,4 +92,4 @@ def test_padding_invariance_left_and_right_catches_unmasked_keys_and_unshifted_p
 def test_benchmark_attention_mask_cases_registered() -> None:
     ids = {c.case_id for c in BENCHMARK_CASES}
     assert {"AM-01", "AM-02"}.issubset(ids)
-    assert len(BENCHMARK_CASES) == 23
+    assert len(BENCHMARK_CASES) >= 23

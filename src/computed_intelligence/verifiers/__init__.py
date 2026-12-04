@@ -25,6 +25,10 @@ from computed_intelligence.verifiers.judge_audit import (
     check_position_bias,
 )
 from computed_intelligence.verifiers.kv_cache import check_kv_cache_parity
+from computed_intelligence.verifiers.loss_mask import (
+    check_ignore_index_invariance,
+    check_loss_shift_parity,
+)
 from computed_intelligence.verifiers.moe_lora import (
     check_lora_merge_parity,
     check_moe_routing_health,
@@ -58,8 +62,10 @@ __all__ = [
     "check_gold_calibration",
     "check_grad_flow",
     "check_gradient_coverage",
+    "check_ignore_index_invariance",
     "check_kv_cache_parity",
     "check_lora_merge_parity",
+    "check_loss_shift_parity",
     "check_matrix_rank",
     "check_moe_routing_health",
     "check_padding_invariance",
