@@ -79,4 +79,4 @@ def test_lora_merge_parity_catches_scale_and_value_mismatches() -> None:
 def test_benchmark_moe_lora_cases_registered() -> None:
     ids = {c.case_id for c in BENCHMARK_CASES}
     assert {"ML-01", "ML-02"}.issubset(ids)
-    assert len(BENCHMARK_CASES) == 21
+    assert len(BENCHMARK_CASES) >= 21

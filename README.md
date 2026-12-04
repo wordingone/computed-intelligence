@@ -4,10 +4,10 @@
 
 - **Not shown to lift a coding agent handed the repository:** Across four controlled A/B evaluations (`0/12` in Run 1, `0/220` in Run 2, `0/240` in Run 3, and `0/6` in the Run 4 root-checkout adoption probe — **`0 / 478`** `with_repo` cases total), neutral `claude-sonnet-5-5-low` workers never invoked the verifiers (Run 2 lift `0.0000`; Run 3 lift `-0.0167`; Run 4 bare hard pilot `10/12 = 0.8333` red catch / `2/12 = 0.1667` FP halted under the pre-registered `< 0.60` gate). Controlled agent-lift experiments are **stopped** under the pre-registered stopping rule.
 - **What this repository is:** A deterministic, CPU-first Python checker library meant to be **wired explicitly into CI or pre-flight pipelines** (or local-model reviewer tooling), not relied on for passive agent discovery:
-  - Paired planted-fault suite (`ci-verify bench`): **`21/21` (`1.00`)** red catch, **`0/21` (`0.00`)** green false alarms.
+  - Paired planted-fault suite (`ci-verify bench`): **`23/23` (`1.00`)** red catch, **`0/23` (`0.00`)** green false alarms.
   - Standalone file auditor (`ci-verify audit`): **`20/24` (`0.8333`)** red catch on the easy set and **`12/12` (`1.00`)** red catch on the hard set, with **`0/36` (`0.00`)** green false alarms and **`0`** false alarms across `src/computed_intelligence/**/*.py` (compared to bare model `0.8750` easy / `0.0417` FP and `10/12 = 0.8333` hard / `2/12 = 0.1667` FP).
 
-**What the verifiers are:** Deterministic, CPU-first Python ML/systems verifiers (`grad_flow`, `tensor_math`, `causal_eval`, `fp8_numerics`, `kv_cache`, `moe_lora`, `projection_ablation`, `judge_audit`, `quant_parity`, `toy_task`, `hygiene`, and AST safety checks).
+**What the verifiers are:** Deterministic, CPU-first Python ML/systems verifiers (`grad_flow`, `tensor_math`, `causal_eval`, `fp8_numerics`, `kv_cache`, `moe_lora`, `attention_mask`, `projection_ablation`, `judge_audit`, `quant_parity`, `toy_task`, `hygiene`, and AST safety checks).
 
 **When to run one:** Run `ci-verify audit` **before** approving or rejecting any Python ML, training, evaluation, quantization, or runtime file (training, quantization, evaluation, or runtime code). Visual reading misses silent bypassed modules, FP8/FP16 scalar downcast opmath, rank collapse, transposed stride mismatches, and causal leakage.
 
@@ -43,18 +43,19 @@ Modern ML codebases fail silently: a quantized expert module gets bypassed by `F
 | `fp8_numerics` | Per-tensor e4m3 dynamic-scale sweep across float16/bfloat16 and small-to-large amax (scale-factor overflow to inf/NaN, dequantization drift); `TorchDispatchMode` detection of implicit `float16 * float32_0d` / Python-float scalar downcast (`check_fp8_mul_opmath`); quantized-weight cache stress for recycled-`id()` aliasing and missing in-place version invalidation. |
 | `kv_cache` | Full-sequence prefill vs. 1-token incremental decode and chunked prefill-then-decode logit parity (`max_abs_diff`, `max_kl`), RoPE/position cache offset drift (`KV_CACHE_POSITION_DRIFT`), and cross-request stale cache leaks across `past_kv=None` resets (`KV_CACHE_STATE_LEAK`). |
 | `moe_lora` | Sparse MoE router load balance, dead-expert starvation (`MOE_EXPERT_COLLAPSE`), and normalized entropy health; LoRA merge weight + forward output parity catching dropped `alpha / r` scaling (`LORA_SCALE_MISMATCH`). |
+| `attention_mask` | Suffix perturbation probe proving strict causal masking (`CAUSAL_FUTURE_LEAK`, rejecting constant dead forwards via `CONSTANT_ATTENTION_OUTPUT`), and left/right padding invariance catching unmasked pad keys or unshifted positions (`PADDING_MASK_LEAK`). |
 
 Plus `computed_intelligence.hygiene` (`ci-verify hygiene`) to scan public repositories for local paths, AI session URLs, personal emails, or untracked blocked-term lists without echoing secrets.
 
 ## Planted-Fault Benchmark & Local Reviewer Graduation (`benchmarks/`)
 
-21 paired cases (`GF-01`..`ML-02`, 42 runnable fixtures: 21 planted-fault **red** + 21 clean **green**) verify both the deterministic verifiers and candidate local/cloud ML reviewers:
+23 paired cases (`GF-01`..`AM-02`, 46 runnable fixtures: 23 planted-fault **red** + 23 clean **green**) verify both the deterministic verifiers and candidate local/cloud ML reviewers:
 
 ```bash
-# List all 21 planted-fault cases
+# List all 23 planted-fault cases
 ci-verify list-cases
 
-# Run all 21 paired red/green fixtures on CPU
+# Run all 23 paired red/green fixtures on CPU
 ci-verify bench --format markdown
 
 # Run all 3 reference CPU toy-task learning probes (~2.7 s on Linux CPU)

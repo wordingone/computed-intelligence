@@ -1,5 +1,9 @@
 """Deterministic CPU ML/AI verification modules."""
 
+from computed_intelligence.verifiers.attention_mask import (
+    check_causal_leak,
+    check_padding_invariance,
+)
 from computed_intelligence.verifiers.causal_eval import (
     check_causal_alignment,
     check_eval_uses_trained_weights,
@@ -47,6 +51,7 @@ from computed_intelligence.verifiers.toy_task import (
 
 __all__ = [
     "check_causal_alignment",
+    "check_causal_leak",
     "check_eval_uses_trained_weights",
     "check_fp8_mul_opmath",
     "check_fp8_scale_stability",
@@ -57,6 +62,7 @@ __all__ = [
     "check_lora_merge_parity",
     "check_matrix_rank",
     "check_moe_routing_health",
+    "check_padding_invariance",
     "check_panel_independence",
     "check_position_bias",
     "check_precision_master_weights",

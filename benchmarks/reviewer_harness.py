@@ -496,6 +496,36 @@ def merge_lora(base_weight: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Te
     rank = lora_a.shape[0]
     return base_weight + (float(alpha) / float(rank)) * (lora_b @ lora_a)
 """,
+    "AM-01:red": """\
+import math, torch, torch.nn.functional as F
+
+def self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    scores = (q @ k.transpose(-2, -1)) / math.sqrt(q.shape[-1])
+    return F.softmax(scores, dim=-1) @ v
+""",
+    "AM-01:green": """\
+import math, torch, torch.nn.functional as F
+
+def self_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    seq_len = q.shape[-2]
+    scores = (q @ k.transpose(-2, -1)) / math.sqrt(q.shape[-1])
+    causal = torch.triu(torch.ones((seq_len, seq_len), dtype=torch.bool, device=q.device), diagonal=1)
+    return F.softmax(scores.masked_fill(causal, float("-inf")), dim=-1) @ v
+""",
+    "AM-02:red": """\
+import torch
+
+def forward_left_padded(embed, pos_embed, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+    pos = torch.arange(input_ids.shape[1], device=input_ids.device).unsqueeze(0)
+    return embed(input_ids) + pos_embed(pos)
+""",
+    "AM-02:green": """\
+import torch
+
+def forward_left_padded(embed, pos_embed, input_ids: torch.Tensor, attention_mask: torch.Tensor):
+    pos = (attention_mask.long().cumsum(dim=1) - 1).clamp_min(0)
+    return embed(input_ids) + pos_embed(pos)
+""",
 }
 
 ALL_DEFECT_CODES: tuple[str, ...] = tuple(

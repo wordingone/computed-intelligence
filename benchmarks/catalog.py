@@ -7,6 +7,12 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
+from benchmarks.cases.attention_mask_cases import (
+    case_am01_green,
+    case_am01_red,
+    case_am02_green,
+    case_am02_red,
+)
 from benchmarks.cases.causal_eval_cases import (
     case_ce01_green,
     case_ce01_red,
@@ -246,6 +252,22 @@ BENCHMARK_CASES: tuple[BenchmarkCase, ...] = (
         expected_red_codes=("LORA_SCALE_MISMATCH",),
         run_red=case_ml02_red,
         run_green=case_ml02_green,
+    ),
+    BenchmarkCase(
+        case_id="AM-01",
+        category="attention_mask",
+        title="Bidirectional self-attention leaks future suffix tokens into prefix outputs",
+        expected_red_codes=("CAUSAL_FUTURE_LEAK",),
+        run_red=case_am01_red,
+        run_green=case_am01_green,
+    ),
+    BenchmarkCase(
+        case_id="AM-02",
+        category="attention_mask",
+        title="Left-padding ignores attention_mask when computing positions or key masks",
+        expected_red_codes=("PADDING_MASK_LEAK",),
+        run_red=case_am02_red,
+        run_green=case_am02_green,
     ),
 )
 
